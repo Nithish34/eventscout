@@ -61,6 +61,7 @@ html {
   scroll-behavior: smooth;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
 }
 
 body {
@@ -70,7 +71,7 @@ body {
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.55;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 a {
@@ -360,7 +361,13 @@ button {
   margin-bottom: 20px;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
+  gap: 6px 10px;
+}
+
+.venue-item + .venue-item::before {
+  content: "·";
+  margin-right: 10px;
+  color: var(--border-strong);
 }
 
 .nearest-actions {
@@ -1094,8 +1101,8 @@ button {
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 100;
-  width: min(520px, calc(100vw - 32px));
-  max-height: calc(100vh - 48px);
+  width: min(520px, calc(100% - 28px));
+  max-height: calc(100dvh - 36px);
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1215,8 +1222,9 @@ button {
   top: 0;
   right: 0;
   z-index: 100;
-  width: min(500px, 100vw);
+  width: min(500px, 100%);
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -1467,25 +1475,57 @@ button {
 
 @media (max-width: 640px) {
   .container {
-    padding: 0 16px;
+    padding: 0 14px;
   }
 
+  /* Header — fits cleanly even at 360px with 40px+ touch targets */
   .header-inner {
-    min-height: 60px;
+    min-height: 58px;
+    gap: 8px;
+  }
+
+  .brand {
+    gap: 7px;
+    min-height: 40px;
+  }
+
+  .brand-mark {
+    width: 23px;
+    height: 23px;
   }
 
   .brand-name {
-    font-size: 19px;
+    font-size: 18px;
+  }
+
+  .header-controls {
+    gap: 6px;
+    min-width: 0;
+    flex: 0 1 auto;
+    justify-content: flex-end;
   }
 
   .location-trigger {
     padding: 6px 10px;
-    max-width: 170px;
+    min-height: 40px;
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: 156px;
+    gap: 6px;
+  }
+
+  .location-trigger-text {
+    min-width: 0;
+    overflow: hidden;
   }
 
   #header-location-label {
-    max-width: 115px;
+    max-width: 100%;
     font-size: 12.5px;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .location-meta {
@@ -1493,39 +1533,444 @@ button {
   }
 
   .sync-trigger {
-    padding: 8px 10px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+    justify-content: center;
+    flex-shrink: 0;
   }
 
   #header-sync-label {
     display: none;
   }
 
-  .events-grid {
-    grid-template-columns: minmax(0, 1fr);
+  /* Main spacing */
+  .main-content {
+    padding-top: 16px;
+    padding-bottom: 48px;
   }
 
-  .card-footer {
-    flex-wrap: wrap;
+  /* Hero — tighter vertical rhythm and balanced actions */
+  .nearest-hero {
+    padding: 18px 16px;
+    gap: 18px;
+    margin-bottom: 20px;
+    border-radius: var(--radius-md);
+  }
+
+  .eyebrow-row {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .eyebrow {
+    font-size: 11px;
+  }
+
+  .eyebrow-note {
+    font-size: 12px;
+  }
+
+  .nearest-title {
+    font-size: 24px;
+    line-height: 1.18;
+    margin-bottom: 11px;
+  }
+
+  .nearest-stats {
+    gap: 7px 8px;
+    margin-bottom: 12px;
+  }
+
+  .nearest-summary {
+    font-size: 14.5px;
+    line-height: 1.56;
+    margin-bottom: 12px;
+  }
+
+  .nearest-venue-line {
+    font-size: 12.5px;
+    flex-direction: column;
+    gap: 3px;
+    margin-bottom: 16px;
+  }
+
+  .venue-item + .venue-item::before {
+    content: none;
+    margin-right: 0;
+  }
+
+  .nearest-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .nearest-actions .btn-primary {
+    grid-column: 1 / -1;
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .nearest-actions .btn-secondary,
+  .nearest-actions .btn-ghost {
+    min-height: 42px;
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 13px;
+    border-color: var(--border-strong);
+    background: var(--surface);
+  }
+
+  .gps-banner {
+    margin-top: 12px;
+    padding: 10px 12px;
+    gap: 6px 10px;
+  }
+
+  .inline-action {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Compact map on mobile */
+  .nearest-map-wrap {
+    min-height: 224px;
+  }
+
+  .hero-map {
+    min-height: 190px;
+    height: 190px;
+    flex: none;
+  }
+
+  .map-overlay-bar {
+    padding: 6px 10px;
+    gap: 8px;
+    font-size: 11.5px;
+    line-height: 1.3;
+  }
+
+  .map-recenter-btn {
+    min-height: 34px;
+    padding: 5px 11px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .leaflet-touch .leaflet-bar a,
+  .leaflet-bar a {
+    width: 34px;
+    height: 34px;
+    line-height: 34px;
+  }
+
+  /* Filters — symmetric 2x2 grid & zoom-safe inputs */
+  .filter-section {
+    gap: 11px;
+    margin-bottom: 14px;
+  }
+
+  .search-box {
+    flex: 1 1 100%;
+  }
+
+  .search-box input {
+    min-height: 44px;
+    font-size: 16px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .search-clear {
+    width: 30px;
+    height: 30px;
+    right: 8px;
   }
 
   .control-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
     width: 100%;
   }
 
   .select-wrap {
-    flex: 1 1 calc(50% - 4px);
+    width: 100%;
     min-width: 0;
   }
 
   .select-wrap select {
     width: 100%;
+    min-height: 42px;
+    font-size: 13.5px;
+    padding: 9px 28px 9px 11px;
   }
 
+  .toggle-chip {
+    width: 100%;
+    min-height: 42px;
+    justify-content: center;
+    font-size: 13.5px;
+    padding: 9px 11px;
+  }
+
+  /* Swipeable category tabs with soft right-edge fade */
+  .category-tabs {
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    padding-bottom: 2px;
+    padding-right: 18px;
+    -webkit-mask-image: linear-gradient(to right, #000 89%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 89%, transparent 100%);
+  }
+
+  .category-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cat-tab {
+    min-height: 40px;
+    padding: 8px 13px;
+    font-size: 13px;
+    scroll-snap-align: start;
+  }
+
+  /* Results bar */
+  .results-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 0 12px;
+  }
+
+  .results-summary {
+    font-size: 12.8px;
+    line-height: 1.45;
+  }
+
+  .view-toggle {
+    justify-content: space-between;
+  }
+
+  .source-select {
+    min-height: 40px;
+    font-size: 13px;
+  }
+
+  .reset-btn {
+    min-height: 40px;
+    padding: 6px 4px;
+  }
+
+  /* Event cards — tighter padding & 40px thumb targets */
+  .events-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .event-card {
+    padding: 16px 16px 14px;
+  }
+
+  .card-title {
+    font-size: 19px;
+    line-height: 1.25;
+  }
+
+  .card-summary {
+    font-size: 13.8px;
+    margin-bottom: 13px;
+  }
+
+  .card-footer {
+    gap: 8px;
+  }
+
+  .card-actions {
+    gap: 6px;
+  }
+
+  .card-icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .card-text-btn {
+    min-height: 40px;
+    padding: 8px 13px;
+    font-size: 13px;
+  }
+
+  .card-ext-link {
+    min-height: 40px;
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+
+  /* Online divider — wraps cleanly with zero overflow */
+  .online-divider {
+    gap: 10px;
+    margin: 26px 0 16px;
+  }
+
+  .online-divider-line {
+    min-width: 16px;
+  }
+
+  .online-divider-label {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.35;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+  }
+
+  /* Modals & Drawers */
+  .modal {
+    padding: 20px 18px;
+    border-radius: var(--radius-md);
+  }
+
+  .icon-close {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+  }
+
+  .location-quick-actions {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .location-quick-actions .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .location-search-form input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .location-search-form .btn {
+    min-height: 44px;
+    min-width: 60px;
+  }
+
+  .preset-city-btn {
+    min-height: 36px;
+    padding: 7px 13px;
+  }
+
+  .drawer-header {
+    padding: 14px 18px;
+  }
+
+  .drawer-body {
+    padding: 18px;
+  }
+
+  .drawer-title {
+    font-size: 23px;
+  }
+
+  .meta-dl {
+    grid-template-columns: 96px 1fr;
+    gap: 7px 10px;
+    font-size: 13px;
+  }
+
+  .drawer-footer {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding: 12px 16px max(14px, env(safe-area-inset-bottom));
+  }
+
+  .drawer-footer .btn-primary {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .drawer-footer .btn-secondary,
+  .drawer-footer .btn-ghost {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 6px;
+    font-size: 12.5px;
+    border-color: var(--border-strong);
+    background: var(--surface);
+  }
+
+  /* Collector KPIs — keep all 3 balanced on one row */
+  .collector-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .kpi-box {
+    padding: 10px 8px;
+    text-align: center;
+  }
+
+  .kpi-val {
+    font-size: 17px;
+  }
+
+  .kpi-label {
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+
+  .collector-action-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .collector-action-row .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .collector-action-row .mono-meta {
+    text-align: center;
+  }
+
+  .source-row,
+  .run-row {
+    padding: 10px;
+    align-items: flex-start;
+  }
+
+  .source-row-meta {
+    line-height: 1.45;
+  }
+
+  /* Footer */
   .footer-meta {
     align-items: flex-start;
   }
 
-  .collector-kpis {
-    grid-template-columns: repeat(2, 1fr);
+  .toast {
+    width: calc(100% - 32px);
+    max-width: 360px;
+    text-align: center;
+    bottom: max(18px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 375px) {
+  .brand-name {
+    font-size: 17px;
+  }
+
+  .location-trigger {
+    max-width: 138px;
+    padding: 6px 8px;
   }
 }

@@ -775,9 +775,9 @@
     sumEl.textContent = ev.summary;
 
     const metaParts = [];
-    if (ev.location_display) metaParts.push(`<span>${escapeHtml(ev.location_display)}</span>`);
-    if (ev.organizer) metaParts.push(`<span>· Hosted by ${escapeHtml(ev.organizer)}</span>`);
-    if (ev.prize_text) metaParts.push(`<span>· Prize: <strong>${escapeHtml(ev.prize_text)}</strong></span>`);
+    if (ev.location_display) metaParts.push(`<span class="venue-item">${escapeHtml(ev.location_display)}</span>`);
+    if (ev.organizer) metaParts.push(`<span class="venue-item">Hosted by ${escapeHtml(ev.organizer)}</span>`);
+    if (ev.prize_text) metaParts.push(`<span class="venue-item">Prize: <strong>${escapeHtml(ev.prize_text)}</strong></span>`);
     venueLine.innerHTML = metaParts.join("");
 
     openLink.href = ev.url;
