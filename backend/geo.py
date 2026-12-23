@@ -1,0 +1,534 @@
+"""Geocoding, city lookup, and Haversine distance engine for EventScout."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from .db import get_cached_geocode, set_cached_geocode
+
+EARTH_RADIUS_KM = 6371.0088
+
+# Curated preset list shown in the UI location picker (India-first + major global hubs)
+PRESET_CITIES: list[dict[str, Any]] = [
+    {"name": "Bengaluru", "state": "Karnataka", "country": "India", "lat": 12.9716, "lng": 77.5946},
+    {"name": "Chennai", "state": "Tamil Nadu", "country": "India", "lat": 13.0827, "lng": 80.2707},
+    {"name": "Hyderabad", "state": "Telangana", "country": "India", "lat": 17.3850, "lng": 78.4867},
+    {"name": "Mumbai", "state": "Maharashtra", "country": "India", "lat": 19.0760, "lng": 72.8777},
+    {"name": "Pune", "state": "Maharashtra", "country": "India", "lat": 18.5204, "lng": 73.8567},
+    {"name": "New Delhi", "state": "Delhi", "country": "India", "lat": 28.6139, "lng": 77.2090},
+    {"name": "Coimbatore", "state": "Tamil Nadu", "country": "India", "lat": 11.0168, "lng": 76.9558},
+    {"name": "Kolkata", "state": "West Bengal", "country": "India", "lat": 22.5726, "lng": 88.3639},
+    {"name": "Kochi", "state": "Kerala", "country": "India", "lat": 9.9312, "lng": 76.2673},
+    {"name": "Ahmedabad", "state": "Gujarat", "country": "India", "lat": 23.0225, "lng": 72.5714},
+    {"name": "Jaipur", "state": "Rajasthan", "country": "India", "lat": 26.9124, "lng": 75.7873},
+    {"name": "Gurugram", "state": "Haryana", "country": "India", "lat": 28.4595, "lng": 77.0266},
+    {"name": "Noida", "state": "Uttar Pradesh", "country": "India", "lat": 28.5355, "lng": 77.3910},
+    {"name": "Jodhpur", "state": "Rajasthan", "country": "India", "lat": 26.2389, "lng": 73.0243},
+    {"name": "Singapore", "state": "", "country": "Singapore", "lat": 1.3521, "lng": 103.8198},
+    {"name": "London", "state": "", "country": "United Kingdom", "lat": 51.5072, "lng": -0.1276},
+    {"name": "San Francisco", "state": "California", "country": "United States", "lat": 37.7749, "lng": -122.4194},
+]
+
+# Comprehensive offline-ready coordinate lookup covering Indian tech/university hubs & global cities
+KNOWN_PLACES: dict[str, tuple[float, float, str]] = {
+    # India — Metros & Tier-1/2 Tech & Academic Hubs
+    "bengaluru": (12.9716, 77.5946, "Bengaluru, India"),
+    "bangalore": (12.9716, 77.5946, "Bengaluru, India"),
+    "chennai": (13.0827, 80.2707, "Chennai, India"),
+    "madras": (13.0827, 80.2707, "Chennai, India"),
+    "hyderabad": (17.3850, 78.4867, "Hyderabad, India"),
+    "secunderabad": (17.4399, 78.4983, "Secunderabad, India"),
+    "mumbai": (19.0760, 72.8777, "Mumbai, India"),
+    "bombay": (19.0760, 72.8777, "Mumbai, India"),
+    "navi mumbai": (19.0330, 73.0297, "Navi Mumbai, India"),
+    "kharghar": (19.0473, 73.0699, "Kharghar, Navi Mumbai, India"),
+    "thane": (19.2183, 72.9781, "Thane, India"),
+    "pune": (18.5204, 73.8567, "Pune, India"),
+    "pimpri-chinchwad": (18.6298, 73.7997, "Pimpri-Chinchwad, India"),
+    "new delhi": (28.6139, 77.2090, "New Delhi, India"),
+    "delhi": (28.6139, 77.2090, "New Delhi, India"),
+    "delhi ncr": (28.5900, 77.2200, "Delhi NCR, India"),
+    "ncr": (28.5900, 77.2200, "Delhi NCR, India"),
+    "gurugram": (28.4595, 77.0266, "Gurugram, India"),
+    "gurgaon": (28.4595, 77.0266, "Gurugram, India"),
+    "noida": (28.5355, 77.3910, "Noida, India"),
+    "greater noida": (28.4744, 77.5040, "Greater Noida, India"),
+    "faridabad": (28.4089, 77.3178, "Faridabad, India"),
+    "ghaziabad": (28.6692, 77.4538, "Ghaziabad, India"),
+    "kolkata": (22.5726, 88.3639, "Kolkata, India"),
+    "calcutta": (22.5726, 88.3639, "Kolkata, India"),
+    "howrah": (22.5958, 88.2636, "Howrah, India"),
+    "coimbatore": (11.0168, 76.9558, "Coimbatore, India"),
+    "madurai": (9.9252, 78.1198, "Madurai, India"),
+    "tiruchirappalli": (10.7905, 78.7047, "Tiruchirappalli, India"),
+    "trichy": (10.7905, 78.7047, "Tiruchirappalli, India"),
+    "salem": (11.6643, 78.1460, "Salem, India"),
+    "erode": (11.3410, 77.7172, "Erode, India"),
+    "vellore": (12.9165, 79.1325, "Vellore, India"),
+    "thanjavur": (10.7870, 79.1378, "Thanjavur, India"),
+    "tirunelveli": (8.7139, 77.7567, "Tirunelveli, India"),
+    "karur": (10.9601, 78.0766, "Karur, India"),
+    "namakkal": (11.2189, 78.1674, "Namakkal, India"),
+    "kanyakumari": (8.0883, 77.5385, "Kanyakumari, India"),
+    "kanchipuram": (12.8342, 79.7036, "Kanchipuram, India"),
+    "chengalpattu": (12.6819, 79.9888, "Chengalpattu, India"),
+    "srm": (12.8231, 80.0444, "Kattankulathur, Chennai, India"),
+    "kattankulathur": (12.8231, 80.0444, "Kattankulathur, Chennai, India"),
+    "puducherry": (11.9416, 79.8083, "Puducherry, India"),
+    "pondicherry": (11.9416, 79.8083, "Puducherry, India"),
+    "kochi": (9.9312, 76.2673, "Kochi, India"),
+    "cochin": (9.9312, 76.2673, "Kochi, India"),
+    "ernakulam": (9.9816, 76.2999, "Ernakulam, India"),
+    "thiruvananthapuram": (8.5241, 76.9366, "Thiruvananthapuram, India"),
+    "trivandrum": (8.5241, 76.9366, "Thiruvananthapuram, India"),
+    "kozhikode": (11.2588, 75.7804, "Kozhikode, India"),
+    "calicut": (11.2588, 75.7804, "Kozhikode, India"),
+    "thrissur": (10.5276, 76.2144, "Thrissur, India"),
+    "palakkad": (10.7867, 76.6548, "Palakkad, India"),
+    "kottayam": (9.5916, 76.5222, "Kottayam, India"),
+    "mysuru": (12.2958, 76.6394, "Mysuru, India"),
+    "mysore": (12.2958, 76.6394, "Mysuru, India"),
+    "mangaluru": (12.9141, 74.8560, "Mangaluru, India"),
+    "mangalore": (12.9141, 74.8560, "Mangaluru, India"),
+    "manipal": (13.3525, 74.7928, "Manipal, India"),
+    "hubballi": (15.3647, 75.1240, "Hubballi, India"),
+    "hubli": (15.3647, 75.1240, "Hubballi, India"),
+    "dharwad": (15.4589, 75.0078, "Dharwad, India"),
+    "belagavi": (15.8497, 74.4977, "Belagavi, India"),
+    "belgaum": (15.8497, 74.4977, "Belagavi, India"),
+    "surathkal": (13.0108, 74.7943, "Surathkal, India"),
+    "ahmedabad": (23.0225, 72.5714, "Ahmedabad, India"),
+    "gandhinagar": (23.2156, 72.6369, "Gandhinagar, India"),
+    "surat": (21.1702, 72.8311, "Surat, India"),
+    "vadodara": (22.3072, 73.1812, "Vadodara, India"),
+    "baroda": (22.3072, 73.1812, "Vadodara, India"),
+    "rajkot": (22.3039, 70.8022, "Rajkot, India"),
+    "jaipur": (26.9124, 75.7873, "Jaipur, India"),
+    "jodhpur": (26.2389, 73.0243, "Jodhpur, India"),
+    "udaipur": (24.5854, 73.7125, "Udaipur, India"),
+    "kota": (25.2138, 75.8648, "Kota, India"),
+    "pilani": (28.3670, 75.6030, "Pilani, India"),
+    "ajmer": (26.4499, 74.6399, "Ajmer, India"),
+    "chandigarh": (30.7333, 76.7794, "Chandigarh, India"),
+    "mohali": (30.7046, 76.7179, "Mohali, India"),
+    "panchkula": (30.6942, 76.8606, "Panchkula, India"),
+    "amritsar": (31.6340, 74.8723, "Amritsar, India"),
+    "ludhiana": (30.9010, 75.8573, "Ludhiana, India"),
+    "jalandhar": (31.3260, 75.5762, "Jalandhar, India"),
+    "patiala": (30.3398, 76.3869, "Patiala, India"),
+    "ropar": (30.9661, 76.5231, "Rupnagar, India"),
+    "dehradun": (30.3165, 78.0322, "Dehradun, India"),
+    "roorkee": (29.8543, 77.8880, "Roorkee, India"),
+    "shimla": (31.1048, 77.1734, "Shimla, India"),
+    "mandi": (31.7087, 76.9320, "Mandi, India"),
+    "lucknow": (26.8467, 80.9462, "Lucknow, India"),
+    "kanpur": (26.4499, 80.3319, "Kanpur, India"),
+    "varanasi": (25.3176, 82.9739, "Varanasi, India"),
+    "banaras": (25.3176, 82.9739, "Varanasi, India"),
+    "prayagraj": (25.4358, 81.8463, "Prayagraj, India"),
+    "allahabad": (25.4358, 81.8463, "Prayagraj, India"),
+    "agra": (27.1767, 78.0081, "Agra, India"),
+    "aligarh": (27.8974, 78.0880, "Aligarh, India"),
+    "indore": (22.7196, 75.8577, "Indore, India"),
+    "bhopal": (23.2599, 77.4126, "Bhopal, India"),
+    "gwalior": (26.2183, 78.1828, "Gwalior, India"),
+    "jabalpur": (23.1815, 79.9864, "Jabalpur, India"),
+    "nagpur": (21.1458, 79.0882, "Nagpur, India"),
+    "nashik": (19.9975, 73.7898, "Nashik, India"),
+    "aurangabad": (19.8762, 75.3433, "Chhatrapati Sambhajinagar, India"),
+    "kolhapur": (16.7050, 74.2433, "Kolhapur, India"),
+    "goa": (15.2993, 74.1240, "Goa, India"),
+    "panaji": (15.4909, 73.8278, "Panaji, Goa, India"),
+    "visakhapatnam": (17.6868, 83.2185, "Visakhapatnam, India"),
+    "vizag": (17.6868, 83.2185, "Visakhapatnam, India"),
+    "vijayawada": (16.5062, 80.6480, "Vijayawada, India"),
+    "tirupati": (13.6288, 79.4192, "Tirupati, India"),
+    "guntur": (16.3067, 80.4365, "Guntur, India"),
+    "amaravati": (16.5131, 80.5165, "Amaravati, India"),
+    "warangal": (17.9689, 79.5941, "Warangal, India"),
+    "bhubaneswar": (20.2961, 85.8245, "Bhubaneswar, India"),
+    "rourkela": (22.2604, 84.8536, "Rourkela, India"),
+    "cuttack": (20.4625, 85.8830, "Cuttack, India"),
+    "patna": (25.5941, 85.1376, "Patna, India"),
+    "ranchi": (23.3441, 85.3096, "Ranchi, India"),
+    "jamshedpur": (22.8046, 86.2029, "Jamshedpur, India"),
+    "dhanbad": (23.7957, 86.4304, "Dhanbad, India"),
+    "kharagpur": (22.3460, 87.2320, "Kharagpur, India"),
+    "durgapur": (23.5204, 87.3119, "Durgapur, India"),
+    "guwahati": (26.1445, 91.7362, "Guwahati, India"),
+    "shillong": (25.5788, 91.8933, "Shillong, India"),
+    "raipur": (21.2514, 81.6296, "Raipur, India"),
+    "bhilai": (21.1938, 81.3509, "Bhilai, India"),
+    "srinagar": (34.0837, 74.7973, "Srinagar, India"),
+    "jammu": (32.7266, 74.8570, "Jammu, India"),
+    "sonipat": (28.9931, 77.0151, "Sonipat, India"),
+    "kurukshetra": (29.9695, 76.8783, "Kurukshetra, India"),
+    "meerut": (28.9845, 77.7064, "Meerut, India"),
+    "mathura": (27.4924, 77.6737, "Mathura, India"),
+    "phagwara": (31.2240, 75.7708, "Phagwara, India"),
+    "amravati": (20.9374, 77.7796, "Amravati, India"),
+    "solapur": (17.6599, 75.9064, "Solapur, India"),
+    "sangli": (16.8524, 74.5815, "Sangli, India"),
+    "satara": (17.6805, 74.0183, "Satara, India"),
+    "dhule": (20.9042, 74.7749, "Dhule, India"),
+    "jalgaon": (21.0077, 75.5626, "Jalgaon, India"),
+    "lonavala": (18.7546, 73.4062, "Lonavala, India"),
+    "iit bombay": (19.1334, 72.9133, "IIT Bombay, Mumbai, India"),
+    "iit delhi": (28.5459, 77.1926, "IIT Delhi, New Delhi, India"),
+    "iit madras": (12.9915, 80.2337, "IIT Madras, Chennai, India"),
+    "iit kanpur": (26.5123, 80.2329, "IIT Kanpur, India"),
+    "iit kharagpur": (22.3149, 87.3105, "IIT Kharagpur, India"),
+    "iit roorkee": (29.8649, 77.8965, "IIT Roorkee, India"),
+    "iit guwahati": (26.1878, 91.6916, "IIT Guwahati, India"),
+    "iit hyderabad": (17.5947, 78.1230, "IIT Hyderabad, India"),
+    "iit jodhpur": (26.4710, 73.1134, "IIT Jodhpur, India"),
+    "iit bhu": (25.2677, 82.9913, "IIT BHU, Varanasi, India"),
+    "iisc": (13.0219, 77.5671, "IISc Bengaluru, India"),
+    "vit vellore": (12.9692, 79.1559, "VIT Vellore, India"),
+    "bits pilani": (28.3639, 75.5870, "BITS Pilani, India"),
+
+    # Major Global Cities
+    "singapore": (1.3521, 103.8198, "Singapore"),
+    "london": (51.5072, -0.1276, "London, United Kingdom"),
+    "paris": (48.8566, 2.3522, "Paris, France"),
+    "berlin": (52.5200, 13.4050, "Berlin, Germany"),
+    "munich": (48.1351, 11.5820, "Munich, Germany"),
+    "amsterdam": (52.3676, 4.9041, "Amsterdam, Netherlands"),
+    "zurich": (47.3769, 8.5417, "Zurich, Switzerland"),
+    "stockholm": (59.3293, 18.0686, "Stockholm, Sweden"),
+    "dublin": (53.3498, -6.2603, "Dublin, Ireland"),
+    "madrid": (40.4168, -3.7038, "Madrid, Spain"),
+    "barcelona": (41.3874, 2.1686, "Barcelona, Spain"),
+    "rome": (41.9028, 12.4964, "Rome, Italy"),
+    "milan": (45.4642, 9.1900, "Milan, Italy"),
+    "vienna": (48.2082, 16.3738, "Vienna, Austria"),
+    "prague": (50.0755, 14.4378, "Prague, Czech Republic"),
+    "lisbon": (38.7223, -9.1393, "Lisbon, Portugal"),
+    "tokyo": (35.6762, 139.6503, "Tokyo, Japan"),
+    "osaka": (34.6937, 135.5023, "Osaka, Japan"),
+    "seoul": (37.5665, 126.9780, "Seoul, South Korea"),
+    "beijing": (39.9042, 116.4074, "Beijing, China"),
+    "shanghai": (31.2304, 121.4737, "Shanghai, China"),
+    "suzhou": (31.2989, 120.5853, "Suzhou, China"),
+    "xiamen": (24.4798, 118.0894, "Xiamen, China"),
+    "shenzhen": (22.5431, 114.0579, "Shenzhen, China"),
+    "hong kong": (22.3193, 114.1694, "Hong Kong"),
+    "taipei": (25.0330, 121.5654, "Taipei, Taiwan"),
+    "bangkok": (13.7563, 100.5018, "Bangkok, Thailand"),
+    "chiang mai": (18.7883, 98.9853, "Chiang Mai, Thailand"),
+    "kuala lumpur": (3.1390, 101.6869, "Kuala Lumpur, Malaysia"),
+    "jakarta": (-6.2088, 106.8456, "Jakarta, Indonesia"),
+    "manila": (14.5995, 120.9842, "Manila, Philippines"),
+    "ho chi minh": (10.8231, 106.6297, "Ho Chi Minh City, Vietnam"),
+    "hanoi": (21.0285, 105.8542, "Hanoi, Vietnam"),
+    "dubai": (25.2048, 55.2708, "Dubai, UAE"),
+    "abu dhabi": (24.4539, 54.3773, "Abu Dhabi, UAE"),
+    "doha": (25.2854, 51.5310, "Doha, Qatar"),
+    "sydney": (-33.8688, 151.2093, "Sydney, Australia"),
+    "melbourne": (-37.8136, 144.9631, "Melbourne, Australia"),
+    "new york": (40.7128, -74.0060, "New York, USA"),
+    "san francisco": (37.7749, -122.4194, "San Francisco, USA"),
+    "los angeles": (34.0522, -118.2437, "Los Angeles, USA"),
+    "seattle": (47.6062, -122.3321, "Seattle, USA"),
+    "austin": (30.2672, -97.7431, "Austin, USA"),
+    "boston": (42.3601, -71.0589, "Boston, USA"),
+    "chicago": (41.8781, -87.6298, "Chicago, USA"),
+    "toronto": (43.6532, -79.3832, "Toronto, Canada"),
+    "vancouver": (49.2827, -123.1207, "Vancouver, Canada"),
+    "montreal": (45.5017, -73.5673, "Montreal, Canada"),
+    "lagos": (6.5244, 3.3792, "Lagos, Nigeria"),
+    "nairobi": (-1.2921, 36.8219, "Nairobi, Kenya"),
+    "cairo": (30.0444, 31.2357, "Cairo, Egypt"),
+    "istanbul": (41.0082, 28.9784, "Istanbul, Turkey"),
+    "dhaka": (23.8103, 90.4125, "Dhaka, Bangladesh"),
+    "kathmandu": (27.7172, 85.3240, "Kathmandu, Nepal"),
+    "sangareddi": (17.5947, 78.1230, "Sangareddy / IIT Hyderabad, India"),
+    "sangareddy": (17.5947, 78.1230, "Sangareddy / IIT Hyderabad, India"),
+    "mumbai suburban": (19.1136, 72.8697, "Mumbai Suburban, India"),
+    "shivalik university": (30.3547, 77.8780, "Dehradun, India"),
+    "dy patil institute of technology": (18.6231, 73.8161, "Pimpri, Pune, India"),
+    "oxford": (51.7520, -1.2577, "Oxford, United Kingdom"),
+    "san diego": (32.7157, -117.1611, "San Diego, USA"),
+    "santa clara": (37.3541, -121.9552, "Santa Clara, USA"),
+    "pasadena": (34.1478, -118.1445, "Pasadena, USA"),
+    "phoenix": (33.4484, -112.0740, "Phoenix, USA"),
+    "newcastle upon tyne": (54.9783, -1.6178, "Newcastle, United Kingdom"),
+    "harbin": (45.8038, 126.5350, "Harbin, China"),
+    "macau": (22.1987, 113.5439, "Macau, China"),
+    "nadi": (-17.7765, 177.4356, "Nadi, Fiji"),
+    "colombo": (6.9271, 79.8612, "Colombo, Sri Lanka"),
+}
+
+# Country-level centroids used strictly as a last-resort fallback (marked precision='country')
+COUNTRY_CENTROIDS: dict[str, tuple[float, float]] = {
+    "india": (20.5937, 78.9629),
+    "united states": (39.8283, -98.5795),
+    "usa": (39.8283, -98.5795),
+    "us": (39.8283, -98.5795),
+    "united kingdom": (54.0, -2.5),
+    "uk": (54.0, -2.5),
+    "canada": (56.1304, -106.3468),
+    "germany": (51.1657, 10.4515),
+    "france": (46.2276, 2.2137),
+    "japan": (36.2048, 138.2529),
+    "china": (35.8617, 104.1954),
+    "singapore": (1.3521, 103.8198),
+    "australia": (-25.2744, 133.7751),
+    "thailand": (15.8700, 100.9925),
+    "vietnam": (14.0583, 108.2772),
+    "indonesia": (-0.7893, 113.9213),
+    "malaysia": (4.2105, 101.9758),
+    "nigeria": (9.0820, 8.6753),
+    "south korea": (35.9078, 127.7669),
+    "taiwan": (23.6978, 120.9605),
+    "netherlands": (52.1326, 5.2913),
+    "switzerland": (46.8182, 8.2275),
+    "spain": (40.4637, -3.7492),
+    "italy": (41.8719, 12.5674),
+    "poland": (51.9194, 19.1451),
+    "brazil": (-14.2350, -51.9253),
+    "uae": (23.4241, 53.8478),
+    "united arab emirates": (23.4241, 53.8478),
+    "montenegro": (42.7087, 19.3744),
+    "portugal": (39.3999, -8.2245),
+    "sweden": (60.1282, 18.6435),
+    "austria": (47.5162, 14.5501),
+    "belgium": (50.5039, 4.4699),
+    "ireland": (53.4129, -8.2439),
+    "bangladesh": (23.6850, 90.3563),
+    "pakistan": (30.3753, 69.3451),
+    "sri lanka": (7.8731, 80.7718),
+    "nepal": (28.3949, 84.1240),
+    "philippines": (12.8797, 121.7740),
+    "south africa": (-30.5595, 22.9375),
+    "kenya": (-0.0236, 37.9062),
+    "egypt": (26.8206, 30.8025),
+    "turkey": (38.9637, 35.2433),
+    "greece": (39.0742, 21.8243),
+    "czech republic": (49.8175, 15.4730),
+    "romania": (45.9432, 24.9668),
+    "norway": (60.4720, 8.4689),
+    "finland": (61.9241, 25.7482),
+    "denmark": (56.2639, 9.5018),
+    "mexico": (23.6345, -102.5528),
+    "argentina": (-38.4161, -63.6167),
+    "colombia": (4.5709, -74.2973),
+    "new zealand": (-40.9006, 174.8860),
+    "saudi arabia": (23.8859, 45.0792),
+    "israel": (31.0461, 34.8516),
+}
+
+_nominatim_lock = threading.Lock()
+_last_nominatim_ts = 0.0
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute great-circle distance in kilometers between two coordinates."""
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlam = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2.0) ** 2
+    return 2.0 * EARTH_RADIUS_KM * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def normalize_place(text: str) -> str:
+    s = (text or "").lower()
+    s = s.replace("u.s.a.", "usa").replace("u.s.", "usa").replace("u.k.", "uk")
+    cleaned = re.sub(r"[\(\)\[\],\-/\.]+", " ", s)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def lookup_known_place(*parts: str) -> tuple[float, float, str, str] | None:
+    """Match venue/city/state/country strings against the curated coordinate index."""
+    # Check exact single parts first (city before state/country)
+    for idx, part in enumerate(parts):
+        if not part:
+            continue
+        norm = normalize_place(part)
+        if not norm:
+            continue
+        if norm in KNOWN_PLACES:
+            lat, lng, label = KNOWN_PLACES[norm]
+            prec = "venue" if idx == 0 and ("iit" in norm or "iisc" in norm or "vit" in norm or "bits" in norm) else "city"
+            return lat, lng, label, prec
+
+    # Check substring match against longest known place names (e.g., "OJone Building, Bengaluru.")
+    combined = normalize_place(" ".join(p for p in parts if p))
+    if combined:
+        for key in sorted(KNOWN_PLACES.keys(), key=len, reverse=True):
+            if len(key) < 4:
+                continue
+            if re.search(rf"\b{re.escape(key)}\b", combined):
+                lat, lng, label = KNOWN_PLACES[key]
+                prec = "venue" if ("iit " in key or key in ("iisc", "vit vellore", "bits pilani")) else "city"
+                return lat, lng, label, prec
+
+    return None
+
+
+def lookup_country_centroid(text: str) -> tuple[float, float, str] | None:
+    norm = normalize_place(text)
+    if not norm:
+        return None
+    for country in sorted(COUNTRY_CENTROIDS.keys(), key=len, reverse=True):
+        if re.search(rf"\b{re.escape(country)}\b", norm):
+            lat, lng = COUNTRY_CENTROIDS[country]
+            return lat, lng, country.title()
+    return None
+
+
+def geocode_nominatim(query: str, conn=None) -> dict[str, Any] | None:
+    """Geocode via OpenStreetMap Nominatim with persistent SQLite caching & 1.1s rate limiting."""
+    global _last_nominatim_ts
+    q = (query or "").strip()
+    if len(q) < 2:
+        return None
+    key = normalize_place(q)
+
+    if conn is not None:
+        cached = get_cached_geocode(conn, key)
+        if cached is not None:
+            if cached["latitude"] is None:
+                return None
+            return cached
+
+    with _nominatim_lock:
+        elapsed = time.monotonic() - _last_nominatim_ts
+        if elapsed < 1.15:
+            time.sleep(1.15 - elapsed)
+        _last_nominatim_ts = time.monotonic()
+        url = (
+            "https://nominatim.openstreetmap.org/search?"
+            + urllib.parse.urlencode({"q": q, "format": "json", "limit": "1", "addressdetails": "0"})
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "EventScout/1.0 (autonomous event discovery app; local)"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return None
+
+    if not data:
+        if conn is not None:
+            set_cached_geocode(conn, key, q, None, None, "none")
+        return None
+
+    top = data[0]
+    try:
+        lat = float(top["lat"])
+        lng = float(top["lon"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+    display_parts = [p.strip() for p in (top.get("display_name") or q).split(",")]
+    short_display = ", ".join(display_parts[:2]) if len(display_parts) >= 2 else display_parts[0]
+    result = {
+        "display_name": short_display,
+        "latitude": lat,
+        "longitude": lng,
+        "precision": "city",
+    }
+    if conn is not None:
+        set_cached_geocode(conn, key, short_display, lat, lng, "city")
+    return result
+
+
+def resolve_event_coordinates(
+    venue: str = "",
+    city: str = "",
+    state: str = "",
+    country: str = "",
+    raw_location: str = "",
+    mode: str = "offline",
+    conn=None,
+    allow_remote: bool = False,
+    budget: list[int] | None = None,
+) -> tuple[float | None, float | None, str]:
+    """Resolve an event's geographic coordinates and precision tier."""
+    if mode == "online" and not city and not venue:
+        return None, None, "online"
+
+    # 1. Offline-ready dictionary match (fast, exact for known hubs)
+    match = lookup_known_place(venue, city, raw_location, state)
+    if match is not None:
+        return match[0], match[1], match[3]
+
+    # 2. Check SQLite cache or remote Nominatim (bounded during collection)
+    query_parts = [p for p in [city, state, country] if p and p.lower() not in ("online", "global", "virtual", "tba")]
+    query = ", ".join(query_parts) if query_parts else raw_location
+    if query and not any(tok in query.lower() for tok in ("online", "virtual", "worldwide", "anywhere")):
+        norm_q = normalize_place(query)
+        if conn is not None:
+            cached = get_cached_geocode(conn, norm_q)
+            if cached is not None and cached["latitude"] is not None:
+                return cached["latitude"], cached["longitude"], cached["precision"]
+        if allow_remote and isinstance(budget, list) and budget[0] > 0:
+            budget[0] -= 1
+            remote = geocode_nominatim(query, conn=conn)
+            if remote is not None:
+                return remote["latitude"], remote["longitude"], remote["precision"]
+        elif allow_remote and budget is None:
+            remote = geocode_nominatim(query, conn=conn)
+            if remote is not None:
+                return remote["latitude"], remote["longitude"], remote["precision"]
+
+    # 3. Country-level centroid fallback (clearly tagged)
+    if mode != "online":
+        country_match = lookup_country_centroid(" ".join(p for p in [country, raw_location] if p))
+        if country_match is not None:
+            return country_match[0], country_match[1], "country"
+
+    return None, None, "online" if mode == "online" else "none"
+
+
+def resolve_user_query(query: str, conn=None) -> dict[str, Any] | None:
+    """Resolve a user-entered city or location query to coordinates."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    # Check curated presets first
+    norm = normalize_place(q)
+    for preset in PRESET_CITIES:
+        if normalize_place(preset["name"]) == norm:
+            label = f"{preset['name']}, {preset['country']}" if preset["name"] != preset["country"] else preset["name"]
+            return {
+                "display_name": label,
+                "latitude": preset["lat"],
+                "longitude": preset["lng"],
+                "precision": "city",
+            }
+    # Check known places index
+    known = lookup_known_place(q)
+    if known is not None:
+        return {
+            "display_name": known[2],
+            "latitude": known[0],
+            "longitude": known[1],
+            "precision": known[3],
+        }
+    # Fallback to Nominatim (cached)
+    remote = geocode_nominatim(q, conn=conn)
+    if remote is not None:
+        return remote
+    # Country fallback
+    c = lookup_country_centroid(q)
+    if c is not None:
+        return {
+            "display_name": c[2],
+            "latitude": c[0],
+            "longitude": c[1],
+            "precision": "country",
+        }
+    return None

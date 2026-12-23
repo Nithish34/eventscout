@@ -1,0 +1,1210 @@
+/* EventScout Frontend — Vanilla JS Client */
+
+(() => {
+  "use strict";
+
+  const CATEGORY_LABELS = {
+    all: "All",
+    hackathon: "Hackathon",
+    paper_presentation: "Paper Presentation",
+    conference: "Conference",
+    workshop: "Workshop",
+    ideathon: "Ideathon",
+    competition: "Competition",
+  };
+
+  const CATEGORY_COLORS = {
+    hackathon: "#0d5c54",
+    paper_presentation: "#b34919",
+    conference: "#1d4973",
+    workshop: "#8c7410",
+    ideathon: "#752a48",
+    competition: "#4a5261",
+  };
+
+  const SOURCE_LABELS = {
+    unstop: "Unstop",
+    devfolio: "Devfolio",
+    devpost: "Devpost",
+    wikicfp: "WikiCFP",
+    confs_tech: "Confs.tech",
+  };
+
+  const MODE_LABELS = {
+    offline: "In-Person",
+    hybrid: "Hybrid",
+    online: "Online",
+  };
+
+  const DEFAULT_LOCATION = {
+    label: "Bengaluru, India",
+    lat: 12.9716,
+    lng: 77.5946,
+    kind: "default", // default | gps | manual | ip
+  };
+
+  const STORAGE_LOC_KEY = "eventscout_location_v1";
+  const STORAGE_SAVED_KEY = "eventscout_saved_v1";
+
+  const state = {
+    location: loadSavedLocation() || { ...DEFAULT_LOCATION },
+    category: "all",
+    mode: "all",
+    source: "all",
+    sort: "nearest",
+    radius: "",
+    q: "",
+    savedOnly: false,
+    savedIds: loadSavedIds(),
+    events: [],
+    nearestEvent: null,
+    countsByCategory: {},
+    total: 0,
+    presetCities: [],
+    activeDetailEvent: null,
+    map: null,
+    mapMarkersLayer: null,
+    mapRouteLine: null,
+    markerByEventId: new Map(),
+    pollTimer: null,
+    gpsBannerDismissed: false,
+  };
+
+  // --- Helpers ---
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatDistance(km, precision) {
+    if (km == null || Number.isNaN(Number(km))) return "Online";
+    const val = Number(km);
+    if (precision === "city" && val < 1.5) return "In your city";
+    let txt;
+    if (val < 1) txt = `${Math.max(100, Math.round(val * 1000))} m`;
+    else if (val < 10) txt = `${val.toFixed(1)} km`;
+    else txt = `${Math.round(val).toLocaleString()} km`;
+    if (precision === "country") return `~${txt}`;
+    return txt;
+  }
+
+  function relativeTime(isoStr) {
+    if (!isoStr) return "never";
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return isoStr;
+    const diffSec = Math.round((Date.now() - dt.getTime()) / 1000);
+    if (diffSec < 60) return "just now";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return `${Math.floor(diffSec / 86400)}d ago`;
+  }
+
+  function formatTimeUntil(isoStr) {
+    if (!isoStr) return "scheduled";
+    const dt = new Date(isoStr);
+    const diffMin = Math.round((dt.getTime() - Date.now()) / 60000);
+    if (diffMin <= 0) return "due shortly";
+    if (diffMin < 60) return `in ${diffMin} min`;
+    const h = Math.floor(diffMin / 60);
+    const m = diffMin % 60;
+    return m ? `in ${h}h ${m}m` : `in ${h}h`;
+  }
+
+  function loadSavedLocation() {
+    try {
+      const raw = localStorage.getItem(STORAGE_LOC_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed.lat === "number" && typeof parsed.lng === "number" && parsed.label) {
+        return parsed;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function persistLocation(loc) {
+    try {
+      localStorage.setItem(STORAGE_LOC_KEY, JSON.stringify(loc));
+    } catch (_) {}
+  }
+
+  function loadSavedIds() {
+    try {
+      const raw = localStorage.getItem(STORAGE_SAVED_KEY);
+      if (!raw) return new Set();
+      return new Set(JSON.parse(raw));
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function persistSavedIds() {
+    try {
+      localStorage.setItem(STORAGE_SAVED_KEY, JSON.stringify(Array.from(state.savedIds)));
+    } catch (_) {}
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.hidden = true;
+    }, 3000);
+  }
+
+  // --- Location Management ---
+  function updateLocationUI() {
+    $("header-location-label").textContent = state.location.label;
+    const metaMap = {
+      gps: "Live GPS · Change",
+      manual: "Selected · Change",
+      ip: "Approx. IP · Change",
+      default: "Default · Change",
+    };
+    $("header-location-meta").textContent = metaMap[state.location.kind] || "Change";
+
+    const banner = $("gps-banner");
+    if (state.location.kind === "default" && !state.gpsBannerDismissed) {
+      $("gps-banner-text").textContent = `Showing distances from ${state.location.label} (default).`;
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
+    }
+  }
+
+  function setActiveLocation(loc, announce = true) {
+    state.location = loc;
+    persistLocation(loc);
+    updateLocationUI();
+    fetchEvents();
+    if (announce) {
+      showToast(`Location set to ${loc.label}`);
+    }
+  }
+
+  function requestBrowserGps(showFeedbackInModal = false) {
+    const statusEl = $("location-modal-status");
+    if (!navigator.geolocation) {
+      const msg = "Browser GPS is unavailable. Choose a city below.";
+      if (showFeedbackInModal) {
+        statusEl.textContent = msg;
+        statusEl.className = "location-status error";
+      } else {
+        showToast(msg);
+      }
+      return;
+    }
+
+    if (showFeedbackInModal) {
+      statusEl.textContent = "Requesting your current location…";
+      statusEl.className = "location-status";
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        let label = `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`;
+        // Try matching closest preset city for a friendly label if within 60km
+        const closest = findClosestPreset(lat, lng);
+        if (closest && closest.km <= 60) {
+          label = `Near ${closest.city.name}`;
+        }
+        setActiveLocation({ lat, lng, label, kind: "gps" }, true);
+        if (showFeedbackInModal) {
+          statusEl.textContent = `GPS locked: ${label}`;
+          closeModals();
+        }
+      },
+      (err) => {
+        const msg =
+          err && err.code === 1
+            ? "Location permission denied. Pick your city manually."
+            : "Could not read GPS coordinates. Pick your city manually.";
+        if (showFeedbackInModal) {
+          statusEl.textContent = msg;
+          statusEl.className = "location-status error";
+        }
+        updateLocationUI();
+      },
+      { enableHighAccuracy: false, timeout: 6500, maximumAge: 300000 }
+    );
+  }
+
+  function approxKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  }
+
+  function findClosestPreset(lat, lng) {
+    let best = null;
+    for (const c of state.presetCities) {
+      const km = approxKm(lat, lng, c.lat, c.lng);
+      if (!best || km < best.km) best = { city: c, km };
+    }
+    return best;
+  }
+
+  async function detectIpLocation() {
+    const statusEl = $("location-modal-status");
+    statusEl.textContent = "Estimating approximate city from IP…";
+    statusEl.className = "location-status";
+    try {
+      const res = await fetch("/api/detect-location");
+      if (!res.ok) throw new Error("IP location unavailable");
+      const data = await res.json();
+      setActiveLocation({
+        lat: data.latitude,
+        lng: data.longitude,
+        label: data.display_name,
+        kind: "ip",
+      });
+      closeModals();
+    } catch (_) {
+      statusEl.textContent = "Could not detect IP location. Please type your city below.";
+      statusEl.className = "location-status error";
+    }
+  }
+
+  async function loadPresetCities() {
+    try {
+      const res = await fetch("/api/cities");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.presetCities = data.cities || [];
+      const wrap = $("preset-cities");
+      wrap.innerHTML = state.presetCities
+        .map(
+          (c) =>
+            `<button type="button" class="preset-city-btn" data-lat="${c.lat}" data-lng="${c.lng}" data-name="${escapeHtml(
+              c.name + (c.country && c.country !== c.name ? ", " + c.country : "")
+            )}">${escapeHtml(c.name)}</button>`
+        )
+        .join("");
+      wrap.querySelectorAll(".preset-city-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          setActiveLocation({
+            lat: parseFloat(btn.dataset.lat),
+            lng: parseFloat(btn.dataset.lng),
+            label: btn.dataset.name,
+            kind: "manual",
+          });
+          closeModals();
+        });
+      });
+    } catch (_) {}
+  }
+
+  // --- Map ---
+  function initMapIfReady() {
+    if (state.map) return true;
+    const container = $("hero-map");
+    if (!container || typeof window.L === "undefined") {
+      return false;
+    }
+    try {
+      const map = L.map(container, {
+        zoomControl: true,
+        scrollWheelZoom: false,
+        attributionControl: false,
+      }).setView([state.location.lat, state.location.lng], 6);
+
+      const tiles = L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 16,
+          attribution: "Tiles &copy; Esri",
+        }
+      );
+      tiles.on("tileerror", () => {
+        // Only show fallback notice if the base layer never loaded at all
+        if (!map._eventscoutTileOk) {
+          $("map-fallback").hidden = false;
+        }
+      });
+      tiles.on("tileload", () => {
+        map._eventscoutTileOk = true;
+        $("map-fallback").hidden = true;
+      });
+      tiles.addTo(map);
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 16,
+          pane: "overlayPane",
+        }
+      ).addTo(map);
+
+      state.map = map;
+      state.mapMarkersLayer = L.layerGroup().addTo(map);
+      return true;
+    } catch (_) {
+      $("map-fallback").hidden = false;
+      return false;
+    }
+  }
+
+  function updateMap() {
+    if (!initMapIfReady()) return;
+    const map = state.map;
+    const layer = state.mapMarkersLayer;
+    layer.clearLayers();
+    state.markerByEventId.clear();
+
+    const uLat = state.location.lat;
+    const uLng = state.location.lng;
+
+    // User location marker
+    const userIcon = L.divIcon({
+      className: "",
+      html: `<div class="user-marker-dot" title="Your location"></div>`,
+      iconSize: [14, 14],
+      iconAnchor: [7, 7],
+    });
+    L.marker([uLat, uLng], { icon: userIcon, zIndexOffset: 1000 })
+      .bindPopup(`<strong>Your location</strong><br/>${escapeHtml(state.location.label)}`)
+      .addTo(layer);
+
+    const nearest = state.nearestEvent;
+    const geoEvents = state.events.filter(
+      (e) => e.latitude != null && e.longitude != null && e.mode !== "online"
+    );
+    if (nearest && nearest.latitude != null && !geoEvents.some((e) => e.id === nearest.id)) {
+      geoEvents.unshift(nearest);
+    }
+
+    // Dashed connector line to nearest event
+    if (nearest && nearest.latitude != null && nearest.longitude != null && nearest.mode !== "online") {
+      L.polyline(
+        [
+          [uLat, uLng],
+          [nearest.latitude, nearest.longitude],
+        ],
+        {
+          color: "#b34919",
+          weight: 2,
+          dashArray: "5, 6",
+          opacity: 0.72,
+        }
+      ).addTo(layer);
+    }
+
+    geoEvents.slice(0, 60).forEach((ev) => {
+      const isNearest = nearest && ev.id === nearest.id;
+      const color = CATEGORY_COLORS[ev.category] || "#0d5c54";
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="event-marker-dot ${isNearest ? "nearest" : ""}" style="background:${
+          isNearest ? "#b34919" : color
+        }"></div>`,
+        iconSize: isNearest ? [18, 18] : [13, 13],
+        iconAnchor: isNearest ? [9, 9] : [6.5, 6.5],
+      });
+
+      const marker = L.marker([ev.latitude, ev.longitude], {
+        icon,
+        zIndexOffset: isNearest ? 900 : 100,
+      }).addTo(layer);
+
+      const popupHtml = `
+        <div class="popup-cat">${escapeHtml(CATEGORY_LABELS[ev.category] || ev.category)}${
+        isNearest ? " · Nearest" : ""
+      }</div>
+        <div class="popup-title">${escapeHtml(ev.title)}</div>
+        <div class="popup-meta">${escapeHtml(formatDistance(ev.distance_km, ev.geo_precision))} · ${escapeHtml(
+        ev.city || ev.location_display
+      )}</div>
+        <div class="popup-summary">${escapeHtml(ev.summary.slice(0, 145))}${
+        ev.summary.length > 145 ? "…" : ""
+      }</div>
+        <button type="button" class="popup-btn" data-open-id="${ev.id}">Read full brief</button>
+      `;
+      marker.bindPopup(popupHtml, { maxWidth: 265 });
+      marker.on("popupopen", (pe) => {
+        const btn = pe.popup.getElement()?.querySelector("[data-open-id]");
+        if (btn) {
+          btn.addEventListener("click", () => openEventDetail(Number(btn.dataset.openId)));
+        }
+      });
+      state.markerByEventId.set(ev.id, marker);
+    });
+
+    // Fit bounds cleanly around user + nearest event (or nearby events)
+    if (nearest && nearest.latitude != null && nearest.longitude != null && nearest.mode !== "online") {
+      const bounds = L.latLngBounds([
+        [uLat, uLng],
+        [nearest.latitude, nearest.longitude],
+      ]);
+      // Include up to 2 more close events if they're within a reasonable zoom spread
+      geoEvents.slice(0, 4).forEach((e) => {
+        if (e.distance_km != null && e.distance_km < Math.max(400, (nearest.distance_km || 0) * 2.5)) {
+          bounds.extend([e.latitude, e.longitude]);
+        }
+      });
+      map.fitBounds(bounds, { padding: [38, 38], maxZoom: 12 });
+    } else {
+      map.setView([uLat, uLng], 5);
+    }
+    setTimeout(() => map.invalidateSize(), 120);
+  }
+
+  // --- Data Fetching ---
+  async function fetchEvents() {
+    const gridLocal = $("events-grid-local");
+    if (!state.events.length) {
+      gridLocal.innerHTML = Array.from({ length: 6 })
+        .map(() => `<div class="skeleton-card"></div>`)
+        .join("");
+    }
+
+    const params = new URLSearchParams({
+      lat: String(state.location.lat),
+      lng: String(state.location.lng),
+      category: state.category,
+      mode: state.mode,
+      source: state.source,
+      sort: state.sort,
+      include_online: "true",
+      limit: "300",
+    });
+    if (state.q.trim()) params.set("q", state.q.trim());
+    if (state.radius) params.set("max_distance_km", state.radius);
+
+    try {
+      const res = await fetch(`/api/events?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      state.events = data.events || [];
+      state.nearestEvent = data.nearest_event || data.nearest_overall || null;
+      state.countsByCategory = data.counts_by_category || {};
+      state.total = data.total || 0;
+
+      renderCategoryCounts();
+      renderNearestHero(data.nearest_is_filtered);
+      renderEventsFeed();
+      updateMap();
+    } catch (err) {
+      $("results-summary").textContent = "Unable to load events right now. Please try again.";
+      gridLocal.innerHTML = "";
+      console.error("Event fetch error:", err);
+    }
+  }
+
+  async function fetchStatus(updateDrawer = false) {
+    try {
+      const res = await fetch("/api/status");
+      if (!res.ok) return null;
+      const status = await res.json();
+
+      const syncBtn = $("open-collector-btn");
+      const syncLabel = $("header-sync-label");
+      if (status.collecting) {
+        syncBtn.classList.add("syncing");
+        syncLabel.textContent = "Syncing…";
+      } else {
+        syncBtn.classList.remove("syncing");
+        const last = status.last_run?.finished_at;
+        syncLabel.textContent = last ? `Synced ${relativeTime(last)}` : "Auto-Sync";
+      }
+
+      $("footer-last-sync").textContent = status.last_run?.finished_at
+        ? `Last sync: ${relativeTime(status.last_run.finished_at)} · ${status.total_events} active events`
+        : `${status.total_events} active events`;
+
+      if (updateDrawer) {
+        renderCollectorDrawer(status);
+      }
+      return status;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // --- Rendering ---
+  function renderCategoryCounts() {
+    const cats = ["all", "hackathon", "paper_presentation", "conference", "workshop", "ideathon", "competition"];
+    cats.forEach((c) => {
+      const cnt = state.countsByCategory[c] || 0;
+      const el = $(`count-${c}`);
+      if (el) {
+        el.textContent = String(cnt);
+        const tab = el.closest(".cat-tab");
+        if (tab && c !== "all") {
+          tab.hidden = cnt === 0 && state.category !== c;
+        }
+      }
+    });
+    $("saved-count").textContent = String(state.savedIds.size);
+  }
+
+  function renderNearestHero(isFiltered) {
+    const ev = state.nearestEvent;
+    const eyebrow = $("nearest-eyebrow");
+    const scopeNote = $("nearest-scope-note");
+    const titleEl = $("nearest-title");
+    const distEl = $("nearest-distance");
+    const catEl = $("nearest-category");
+    const modeEl = $("nearest-mode");
+    const dateEl = $("nearest-date");
+    const sumEl = $("nearest-summary");
+    const venueLine = $("nearest-venue-line");
+    const openLink = $("nearest-open-link");
+    const briefBtn = $("nearest-brief-btn");
+    const mapBtn = $("nearest-map-btn");
+
+    if (!ev) {
+      eyebrow.textContent = `Nearest to ${state.location.label}`;
+      scopeNote.textContent = "Waiting for collected events";
+      titleEl.textContent = "No nearby events collected yet";
+      distEl.textContent = "—";
+      catEl.textContent = "Syncing";
+      modeEl.textContent = "";
+      dateEl.textContent = "";
+      sumEl.textContent =
+        "The autonomous collector is gathering upcoming hackathons, paper presentations, workshops, and conferences. Events will appear here automatically.";
+      venueLine.textContent = "";
+      openLink.hidden = true;
+      briefBtn.hidden = true;
+      mapBtn.hidden = true;
+      return;
+    }
+
+    const catName = CATEGORY_LABELS[ev.category] || ev.category;
+    eyebrow.textContent = isFiltered
+      ? `Nearest ${catName} to ${state.location.label}`
+      : `Nearest Event to ${state.location.label}`;
+    scopeNote.textContent = `Via ${SOURCE_LABELS[ev.source] || ev.source}`;
+
+    titleEl.textContent = ev.title;
+    if (ev.distance_km != null && ev.mode !== "online") {
+      const dfmt = formatDistance(ev.distance_km, ev.geo_precision);
+      distEl.textContent = dfmt === "In your city" ? dfmt : `${dfmt} away`;
+    } else {
+      distEl.textContent = "Online";
+    }
+    catEl.textContent = catName;
+    catEl.dataset.cat = ev.category;
+    modeEl.textContent = MODE_LABELS[ev.mode] || ev.mode;
+    dateEl.textContent = ev.date_display || (ev.deadline_date ? `Due ${ev.deadline_date.slice(0, 10)}` : "");
+    sumEl.textContent = ev.summary;
+
+    const metaParts = [];
+    if (ev.location_display) metaParts.push(`<span>${escapeHtml(ev.location_display)}</span>`);
+    if (ev.organizer) metaParts.push(`<span>· Hosted by ${escapeHtml(ev.organizer)}</span>`);
+    if (ev.prize_text) metaParts.push(`<span>· Prize: <strong>${escapeHtml(ev.prize_text)}</strong></span>`);
+    venueLine.innerHTML = metaParts.join("");
+
+    openLink.href = ev.url;
+    openLink.hidden = false;
+    briefBtn.hidden = false;
+    briefBtn.onclick = () => openEventDetail(ev.id);
+
+    mapBtn.hidden = !(ev.latitude != null && ev.longitude != null && ev.mode !== "online");
+    mapBtn.onclick = () => {
+      if (state.map && ev.latitude != null && ev.longitude != null) {
+        state.map.setView([ev.latitude, ev.longitude], 11, { animate: true });
+        const marker = state.markerByEventId.get(ev.id);
+        if (marker) marker.openPopup();
+        $("hero-map").scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    };
+  }
+
+  function renderEventCard(ev) {
+    const isSaved = state.savedIds.has(ev.id);
+    const isNearest = state.nearestEvent && ev.id === state.nearestEvent.id && ev.mode !== "online";
+    const catName = CATEGORY_LABELS[ev.category] || ev.category;
+    const modeName = MODE_LABELS[ev.mode] || ev.mode;
+    const srcName = SOURCE_LABELS[ev.source] || ev.source;
+    const distText =
+      ev.mode === "online"
+        ? "Online"
+        : ev.distance_km != null
+        ? formatDistance(ev.distance_km, ev.geo_precision)
+        : "Location TBA";
+
+    const facts = [];
+    if (ev.date_display) {
+      facts.push(`<span class="card-fact">${escapeHtml(ev.date_display)}</span>`);
+    } else if (ev.deadline_date) {
+      facts.push(`<span class="card-fact">Due ${escapeHtml(ev.deadline_date.slice(0, 10))}</span>`);
+    }
+    if (ev.mode !== "online" && ev.location_display) {
+      facts.push(`<span class="card-fact">${escapeHtml(ev.location_display)}</span>`);
+    }
+    if (ev.prize_text) {
+      facts.push(`<span class="card-fact prize">${escapeHtml(ev.prize_text)}</span>`);
+    } else if (ev.team_size) {
+      facts.push(`<span class="card-fact">${escapeHtml(ev.team_size)}</span>`);
+    }
+
+    return `
+      <article class="event-card ${isNearest ? "is-nearest" : ""}" data-id="${ev.id}">
+        <div class="card-top">
+          <div class="card-top-left">
+            <span class="cat-badge" data-cat="${escapeHtml(ev.category)}">${escapeHtml(catName)}</span>
+            <span class="mode-tag">${escapeHtml(modeName)}</span>
+          </div>
+          <span class="card-distance ${ev.mode === "online" ? "online" : ""}" title="${
+            ev.geo_precision === "country" ? "Approximate country-level distance" : "Distance from your current location"
+          }">${escapeHtml(distText)}</span>
+        </div>
+
+        <h3 class="card-title">
+          <a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.title)}</a>
+        </h3>
+        ${ev.organizer ? `<p class="card-org">${escapeHtml(ev.organizer)}</p>` : `<p class="card-org">&nbsp;</p>`}
+
+        <p class="card-summary">${escapeHtml(ev.summary)}</p>
+
+        <div class="card-facts">
+          ${facts.length ? facts.join("") : `<span class="card-fact">Open for registration</span>`}
+        </div>
+
+        <div class="card-footer">
+          <span class="source-label">${escapeHtml(srcName)}</span>
+          <div class="card-actions">
+            <button
+              type="button"
+              class="card-icon-btn ${isSaved ? "saved" : ""}"
+              data-save-id="${ev.id}"
+              aria-label="${isSaved ? "Remove from saved" : "Save event"}"
+              aria-pressed="${isSaved}"
+              title="${isSaved ? "Saved" : "Save event"}"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="${
+                isSaved ? "currentColor" : "none"
+              }" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+              </svg>
+            </button>
+            <button type="button" class="card-text-btn" data-brief-id="${ev.id}">Brief</button>
+            <a class="card-ext-link" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderEventsFeed() {
+    const localGrid = $("events-grid-local");
+    const onlineGrid = $("events-grid-online");
+    const divider = $("online-divider");
+    const empty = $("empty-state");
+    const resetBtn = $("reset-filters-btn");
+
+    const hasFilters =
+      state.category !== "all" ||
+      state.mode !== "all" ||
+      state.source !== "all" ||
+      state.radius !== "" ||
+      state.q.trim() !== "" ||
+      state.savedOnly;
+    resetBtn.hidden = !hasFilters;
+
+    let visible = state.events;
+    if (state.savedOnly) {
+      visible = visible.filter((e) => state.savedIds.has(e.id));
+    }
+
+    if (!visible.length) {
+      localGrid.innerHTML = "";
+      onlineGrid.innerHTML = "";
+      divider.hidden = true;
+      empty.hidden = false;
+      $("empty-state-text").textContent = state.savedOnly
+        ? "Bookmark any event card to keep track of it here."
+        : "Try widening the distance radius, switching categories, or clearing your search query.";
+      $("results-summary").textContent = state.savedOnly
+        ? "0 saved events"
+        : "0 matching events";
+      return;
+    }
+
+    empty.hidden = true;
+
+    const shouldSplitOnline =
+      state.sort === "nearest" && state.mode === "all";
+
+    if (shouldSplitOnline) {
+      const localEvents = visible.filter((e) => e.mode !== "online");
+      const onlineEvents = visible.filter((e) => e.mode === "online");
+      localGrid.innerHTML = localEvents.map(renderEventCard).join("");
+      if (onlineEvents.length > 0 && localEvents.length > 0) {
+        divider.hidden = false;
+        $("online-divider-label").textContent = `Online & Global Events (${onlineEvents.length}) — open from anywhere`;
+        onlineGrid.innerHTML = onlineEvents.map(renderEventCard).join("");
+      } else {
+        divider.hidden = true;
+        onlineGrid.innerHTML = onlineEvents.map(renderEventCard).join("");
+      }
+      const distNote = state.radius ? ` within ${state.radius} km` : "";
+      $("results-summary").textContent = `Showing ${localEvents.length} in-person/hybrid${distNote} and ${onlineEvents.length} online events, sorted nearest to ${state.location.label}.`;
+    } else {
+      divider.hidden = true;
+      localGrid.innerHTML = visible.map(renderEventCard).join("");
+      onlineGrid.innerHTML = "";
+      $("results-summary").textContent = `Showing ${visible.length} ${
+        visible.length === 1 ? "event" : "events"
+      }${state.savedOnly ? " saved" : ""}.`;
+    }
+
+    // Bind card buttons
+    document.querySelectorAll("[data-brief-id]").forEach((btn) => {
+      btn.addEventListener("click", () => openEventDetail(Number(btn.dataset.briefId)));
+    });
+    document.querySelectorAll("[data-save-id]").forEach((btn) => {
+      btn.addEventListener("click", () => toggleSave(Number(btn.dataset.saveId)));
+    });
+  }
+
+  function toggleSave(eventId) {
+    if (state.savedIds.has(eventId)) {
+      state.savedIds.delete(eventId);
+      showToast("Removed from saved events");
+    } else {
+      state.savedIds.add(eventId);
+      showToast("Saved event locally");
+    }
+    persistSavedIds();
+    renderCategoryCounts();
+    renderEventsFeed();
+    if (state.activeDetailEvent && state.activeDetailEvent.id === eventId) {
+      $("detail-save-btn").textContent = state.savedIds.has(eventId) ? "Saved" : "Save";
+    }
+  }
+
+  // --- Detail Drawer ---
+  async function openEventDetail(eventId) {
+    let ev = state.events.find((e) => e.id === eventId);
+    if (!ev && state.nearestEvent?.id === eventId) ev = state.nearestEvent;
+    try {
+      const res = await fetch(
+        `/api/events/${eventId}?lat=${state.location.lat}&lng=${state.location.lng}`
+      );
+      if (res.ok) ev = await res.json();
+    } catch (_) {}
+    if (!ev) return;
+
+    state.activeDetailEvent = ev;
+    const catName = CATEGORY_LABELS[ev.category] || ev.category;
+    const modeName = MODE_LABELS[ev.mode] || ev.mode;
+    const srcName = SOURCE_LABELS[ev.source] || ev.source;
+
+    $("detail-badges").innerHTML = `
+      <span class="cat-badge" data-cat="${escapeHtml(ev.category)}">${escapeHtml(catName)}</span>
+      <span class="mode-tag">${escapeHtml(modeName)}</span>
+      <span class="source-label">${escapeHtml(srcName)}</span>
+    `;
+    $("detail-title").textContent = ev.title;
+    $("detail-organizer").textContent = ev.organizer ? `Organized by ${ev.organizer}` : `Listed via ${srcName}`;
+
+    const stripParts = [];
+    if (ev.distance_km != null && ev.mode !== "online") {
+      stripParts.push(`${formatDistance(ev.distance_km, ev.geo_precision)} from ${state.location.label}`);
+    } else {
+      stripParts.push("Online · Participate from anywhere");
+    }
+    if (ev.date_display) stripParts.push(ev.date_display);
+    $("detail-distance-strip").textContent = stripParts.join(" · ");
+
+    $("detail-summary").textContent = ev.summary;
+
+    const facts = ev.highlights || [];
+    $("detail-facts-section").hidden = facts.length === 0;
+    $("detail-facts").innerHTML = facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("");
+
+    const dlRows = [];
+    if (ev.location_display) dlRows.push(["Location", ev.location_display]);
+    if (ev.venue && ev.venue !== ev.location_display) dlRows.push(["Venue", ev.venue]);
+    if (ev.date_display) dlRows.push(["Dates", ev.date_display]);
+    if (ev.deadline_date) dlRows.push(["Deadline", ev.deadline_date.slice(0, 10)]);
+    if (ev.prize_text) dlRows.push(["Prize Pool", ev.prize_text]);
+    if (ev.team_size) dlRows.push(["Team Size", ev.team_size]);
+    if (ev.registrations_count > 0) dlRows.push(["Registrations", ev.registrations_count.toLocaleString()]);
+    if (ev.geo_precision === "country") dlRows.push(["Distance Note", "Estimated from country centroid"]);
+    dlRows.push(["Collected", relativeTime(ev.updated_at || ev.collected_at)]);
+    $("detail-meta-dl").innerHTML = dlRows
+      .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+      .join("");
+
+    const raw = (ev.raw_description || "").trim();
+    if (raw && raw.length > ev.summary.length + 30) {
+      $("detail-desc-section").hidden = false;
+      $("detail-raw-desc").textContent = raw;
+    } else {
+      $("detail-desc-section").hidden = true;
+    }
+
+    $("detail-external-link").href = ev.url;
+    const dirLink = $("detail-directions-link");
+    if (ev.latitude != null && ev.longitude != null && ev.mode !== "online") {
+      dirLink.href = `https://www.google.com/maps/dir/?api=1&destination=${ev.latitude},${ev.longitude}`;
+      dirLink.hidden = false;
+    } else {
+      dirLink.hidden = true;
+    }
+
+    $("detail-save-btn").textContent = state.savedIds.has(ev.id) ? "Saved" : "Save";
+    $("detail-save-btn").onclick = () => toggleSave(ev.id);
+    $("detail-ics-btn").onclick = () => downloadIcs(ev);
+
+    $("detail-backdrop").hidden = false;
+    $("detail-drawer").hidden = false;
+  }
+
+  function downloadIcs(ev) {
+    const startRaw = (ev.start_date || ev.deadline_date || new Date().toISOString()).slice(0, 10).replace(/-/g, "");
+    const endRaw = (ev.end_date || ev.start_date || ev.deadline_date || new Date().toISOString()).slice(0, 10).replace(/-/g, "");
+    const esc = (s) => String(s || "").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//EventScout//EN",
+      "BEGIN:VEVENT",
+      `UID:eventscout-${ev.id}@local`,
+      `DTSTART;VALUE=DATE:${startRaw}`,
+      `DTEND;VALUE=DATE:${endRaw}`,
+      `SUMMARY:${esc(ev.title)}`,
+      `DESCRIPTION:${esc(ev.summary + "\n\nMore info: " + ev.url)}`,
+      `LOCATION:${esc(ev.location_display || "Online")}`,
+      `URL:${ev.url}`,
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${ev.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40) || "event"}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("Calendar file (.ics) downloaded");
+  }
+
+  // --- Collector Drawer ---
+  function renderCollectorDrawer(status) {
+    const kpis = $("collector-kpis");
+    kpis.innerHTML = `
+      <div class="kpi-box">
+        <div class="kpi-val">${status.total_events}</div>
+        <div class="kpi-label">Active events</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-val">${status.geocoded_in_person_events}</div>
+        <div class="kpi-label">Mapped venues</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-val">${status.interval_minutes}m</div>
+        <div class="kpi-label">Auto interval</div>
+      </div>
+    `;
+
+    $("collector-next-run").textContent = status.collecting
+      ? "Sync in progress…"
+      : `Next auto-sync: ${formatTimeUntil(status.next_run_at)}`;
+
+    const btn = $("collect-now-btn");
+    btn.disabled = Boolean(status.collecting);
+    btn.textContent = status.collecting ? "Collecting from 5 sources…" : "Collect Events Now";
+
+    const latestSources = status.last_run?.sources || {};
+    const sourceKeys = ["unstop", "devfolio", "devpost", "wikicfp", "confs_tech"];
+    $("collector-sources-list").innerHTML = sourceKeys
+      .map((k) => {
+        const info = latestSources[k];
+        const totalForSrc = status.counts_by_source?.[k] || 0;
+        const st = info?.status || (totalForSrc > 0 ? "ok" : "empty");
+        const meta = info
+          ? `${totalForSrc} stored · ${info.fetched} fetched · +${info.added} new · ${(info.duration_ms / 1000).toFixed(1)}s`
+          : `${totalForSrc} stored`;
+        return `
+          <div class="source-row">
+            <div>
+              <div class="source-row-name">${escapeHtml(SOURCE_LABELS[k] || k)}</div>
+              <div class="source-row-meta">${escapeHtml(meta)}</div>
+            </div>
+            <span class="status-pill ${escapeHtml(st)}">${escapeHtml(st)}</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const runs = status.recent_runs || [];
+    $("collector-runs-list").innerHTML = runs.length
+      ? runs
+          .map(
+            (r) => `
+        <div class="run-row">
+          <div>
+            <div class="source-row-name">${escapeHtml(r.trigger)} run · ${escapeHtml(relativeTime(r.started_at))}</div>
+            <div class="source-row-meta">+${r.added_count} added · ${r.updated_count} updated · ${(r.duration_ms / 1000).toFixed(1)}s</div>
+          </div>
+          <span class="status-pill ${escapeHtml(r.status)}">${escapeHtml(r.status)}</span>
+        </div>
+      `
+          )
+          .join("")
+      : `<p class="mono-meta">No runs logged yet.</p>`;
+  }
+
+  async function triggerManualCollect() {
+    const btn = $("collect-now-btn");
+    btn.disabled = true;
+    btn.textContent = "Starting collection…";
+    try {
+      const res = await fetch("/api/collect", { method: "POST" });
+      const data = await res.json();
+      showToast(data.started ? "Autonomous sync started" : "Sync already in progress");
+      pollUntilSyncDone();
+    } catch (_) {
+      showToast("Failed to trigger collection");
+      btn.disabled = false;
+      btn.textContent = "Collect Events Now";
+    }
+  }
+
+  function pollUntilSyncDone() {
+    clearInterval(state.pollTimer);
+    let attempts = 0;
+    state.pollTimer = setInterval(async () => {
+      attempts += 1;
+      const st = await fetchStatus(!$("collector-drawer").hidden);
+      if ((!st || !st.collecting) || attempts > 45) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        await fetchEvents();
+        if (st && !st.collecting) {
+          showToast(`Feed updated · ${st.total_events} active events`);
+        }
+      }
+    }, 2200);
+  }
+
+  // --- Modal / Drawer Helpers ---
+  function closeModals() {
+    $("location-backdrop").hidden = true;
+    $("location-modal").hidden = true;
+    $("detail-backdrop").hidden = true;
+    $("detail-drawer").hidden = true;
+    $("collector-backdrop").hidden = true;
+    $("collector-drawer").hidden = true;
+  }
+
+  function resetFilters() {
+    state.category = "all";
+    state.mode = "all";
+    state.source = "all";
+    state.sort = "nearest";
+    state.radius = "";
+    state.q = "";
+    state.savedOnly = false;
+
+    $("search-input").value = "";
+    $("search-clear-btn").hidden = true;
+    $("mode-select").value = "all";
+    $("radius-select").value = "";
+    $("sort-select").value = "nearest";
+    $("source-select").value = "all";
+    $("saved-toggle-btn").classList.remove("active");
+    $("saved-toggle-btn").setAttribute("aria-pressed", "false");
+
+    document.querySelectorAll(".cat-tab").forEach((t) => {
+      const active = t.dataset.category === "all";
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", String(active));
+    });
+    fetchEvents();
+  }
+
+  // --- Event Bindings ---
+  function bindEvents() {
+    // Location modal
+    $("open-location-btn").addEventListener("click", () => {
+      $("location-modal-status").textContent = "";
+      $("location-backdrop").hidden = false;
+      $("location-modal").hidden = false;
+      setTimeout(() => $("location-search-input").focus(), 40);
+    });
+    $("close-location-btn").addEventListener("click", closeModals);
+    $("location-backdrop").addEventListener("click", closeModals);
+    $("modal-gps-btn").addEventListener("click", () => requestBrowserGps(true));
+    $("modal-ip-btn").addEventListener("click", detectIpLocation);
+
+    $("location-search-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const q = $("location-search-input").value.trim();
+      if (!q) return;
+      const statusEl = $("location-modal-status");
+      statusEl.textContent = `Looking up "${q}"…`;
+      statusEl.className = "location-status";
+      try {
+        const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || "Location not found");
+        }
+        const data = await res.json();
+        setActiveLocation({
+          lat: data.latitude,
+          lng: data.longitude,
+          label: data.display_name,
+          kind: "manual",
+        });
+        $("location-search-input").value = "";
+        closeModals();
+      } catch (err) {
+        statusEl.textContent = err.message || "Could not find that city.";
+        statusEl.className = "location-status error";
+      }
+    });
+
+    $("banner-use-gps-btn").addEventListener("click", () => requestBrowserGps(false));
+    $("banner-dismiss-btn").addEventListener("click", () => {
+      state.gpsBannerDismissed = true;
+      $("gps-banner").hidden = true;
+    });
+
+    // Collector drawer
+    $("open-collector-btn").addEventListener("click", async () => {
+      $("collector-backdrop").hidden = false;
+      $("collector-drawer").hidden = false;
+      const st = await fetchStatus(true);
+      if (st?.collecting && !state.pollTimer) pollUntilSyncDone();
+    });
+    $("close-collector-btn").addEventListener("click", closeModals);
+    $("collector-backdrop").addEventListener("click", closeModals);
+    $("collect-now-btn").addEventListener("click", triggerManualCollect);
+
+    // Detail drawer
+    $("close-detail-btn").addEventListener("click", closeModals);
+    $("detail-backdrop").addEventListener("click", closeModals);
+
+    // Escape key closes overlays
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeModals();
+    });
+
+    // Map recenter
+    $("map-recenter-btn").addEventListener("click", () => {
+      if (state.map) {
+        state.map.setView([state.location.lat, state.location.lng], 8, { animate: true });
+      }
+    });
+
+    // Search
+    let searchTimer = null;
+    $("search-input").addEventListener("input", (e) => {
+      const val = e.target.value;
+      $("search-clear-btn").hidden = !val;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.q = val;
+        fetchEvents();
+      }, 220);
+    });
+    $("search-clear-btn").addEventListener("click", () => {
+      $("search-input").value = "";
+      $("search-clear-btn").hidden = true;
+      state.q = "";
+      fetchEvents();
+    });
+
+    // Category tabs
+    document.querySelectorAll(".cat-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        state.category = tab.dataset.category;
+        document.querySelectorAll(".cat-tab").forEach((t) => {
+          const active = t === tab;
+          t.classList.toggle("active", active);
+          t.setAttribute("aria-selected", String(active));
+        });
+        fetchEvents();
+      });
+    });
+
+    // Selects & toggles
+    $("mode-select").addEventListener("change", (e) => {
+      state.mode = e.target.value;
+      fetchEvents();
+    });
+    $("radius-select").addEventListener("change", (e) => {
+      state.radius = e.target.value;
+      fetchEvents();
+    });
+    $("sort-select").addEventListener("change", (e) => {
+      state.sort = e.target.value;
+      fetchEvents();
+    });
+    $("source-select").addEventListener("change", (e) => {
+      state.source = e.target.value;
+      fetchEvents();
+    });
+    $("saved-toggle-btn").addEventListener("click", () => {
+      state.savedOnly = !state.savedOnly;
+      $("saved-toggle-btn").classList.toggle("active", state.savedOnly);
+      $("saved-toggle-btn").setAttribute("aria-pressed", String(state.savedOnly));
+      renderEventsFeed();
+    });
+
+    $("reset-filters-btn").addEventListener("click", resetFilters);
+    $("empty-reset-btn").addEventListener("click", resetFilters);
+  }
+
+  // --- Boot ---
+  async function init() {
+    bindEvents();
+    updateLocationUI();
+    await Promise.all([loadPresetCities(), fetchEvents(), fetchStatus(false)]);
+
+    // If Leaflet finishes loading slightly after DOMContentLoaded, ensure map renders
+    if (!state.map && typeof window.L !== "undefined") {
+      updateMap();
+    } else if (!state.map) {
+      let tries = 0;
+      const t = setInterval(() => {
+        tries += 1;
+        if (initMapIfReady()) {
+          clearInterval(t);
+          updateMap();
+        } else if (tries > 20) {
+          clearInterval(t);
+          $("map-fallback").hidden = false;
+        }
+      }, 250);
+    }
+
+    // Attempt automatic browser GPS only on first visit when no manual location is saved
+    if (!loadSavedLocation() && navigator.geolocation) {
+      requestBrowserGps(false);
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

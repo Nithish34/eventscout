@@ -1,0 +1,336 @@
+"""Clean text extraction and grounded extractive summarizer for events."""
+
+from __future__ import annotations
+
+import html
+import re
+from typing import Any
+
+_HTML_TAG_RE = re.compile(r"<(?:br|p|div|li|tr|h[1-6])[^>]*>", re.IGNORECASE)
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_WS_RE = re.compile(r"\s+")
+_BULLET_PREFIX_RE = re.compile(r"^[\-\*•·\d]+[\.\)]\s*")
+_BOILERPLATE_RE = re.compile(
+    r"^(about the (event|competition|hackathon|workshop|conference)|overview|introduction|description|rules|guidelines|note|eligibility|register now|disclaimer)\s*[:\-–—]?\s*$",
+    re.IGNORECASE,
+)
+
+# Domain terms that signal high-information sentences for technical/academic events
+_SIGNAL_TERMS = {
+    "hackathon": 2.2,
+    "paper": 2.4,
+    "presentation": 2.0,
+    "research": 2.2,
+    "poster": 1.8,
+    "prototype": 2.0,
+    "build": 1.6,
+    "challenge": 1.5,
+    "solve": 1.4,
+    "innovation": 1.4,
+    "innovate": 1.4,
+    "conference": 1.6,
+    "symposium": 2.0,
+    "workshop": 1.8,
+    "ideathon": 2.0,
+    "submit": 1.6,
+    "submission": 1.6,
+    "deadline": 1.6,
+    "ieee": 2.0,
+    "scopus": 2.2,
+    "springer": 2.0,
+    "proceedings": 2.0,
+    "topics": 1.6,
+    "tracks": 1.6,
+    "themes": 1.6,
+    "prize": 1.8,
+    "prizes": 1.8,
+    "cash": 1.4,
+    "hours": 1.5,
+    "students": 1.4,
+    "developers": 1.4,
+    "researchers": 1.6,
+    "hands-on": 1.7,
+    "keynote": 1.6,
+    "ai": 1.3,
+    "machine learning": 1.6,
+    "cybersecurity": 1.6,
+    "robotics": 1.5,
+    "web": 1.1,
+    "mobile": 1.1,
+    "blockchain": 1.3,
+    "iot": 1.3,
+    "team": 1.3,
+    "national": 1.2,
+    "international": 1.2,
+    "in-person": 1.3,
+    "hybrid": 1.2,
+}
+
+CATEGORY_LABELS = {
+    "hackathon": "hackathon",
+    "paper_presentation": "paper presentation and call for papers",
+    "conference": "technical conference",
+    "workshop": "workshop",
+    "ideathon": "ideathon",
+    "competition": "technical competition",
+}
+
+
+def strip_html(raw: str) -> str:
+    """Convert HTML and Markdown markup into clean readable plain text."""
+    if not raw:
+        return ""
+    text = html.unescape(str(raw))
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    text = _HTML_TAG_RE.sub("\n", text)
+    text = _ANY_TAG_RE.sub(" ", text)
+    text = html.unescape(text)
+    # Strip common Markdown syntax (Devfolio descriptions use Markdown)
+    text = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", text)
+    text = re.sub(r"\s*#{2,6}\s*", " ", text)
+    text = re.sub(r"(?m)^\s*[\-\*_]{3,}\s*$", "\n", text)
+    text = re.sub(r"(?m)^\s*>\s?", "", text)
+    text = text.replace("**", "").replace("__", "").replace("`", "")
+    text = re.sub(r"(?<!\w)\*([^\*\n]+)\*(?!\w)", r"\1", text)
+    text = text.replace("\xa0", " ").replace("\u200b", "").replace("\r", "\n")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n\n", text)
+    return text.strip()
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split cleaned text into sensible standalone sentences."""
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    sentences: list[str] = []
+    for line in lines:
+        line = _BULLET_PREFIX_RE.sub("", line).strip()
+        line = _URL_RE.sub("", line).strip()
+        line = _WS_RE.sub(" ", line)
+        if not line or _BOILERPLATE_RE.match(line):
+            continue
+        # Skip lines that are pure headings or separators
+        if len(line) < 25 and not line.endswith("."):
+            continue
+        # Break paragraphs into sentences without splitting on common abbreviations
+        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", line)
+        for p in parts:
+            p = p.strip(" -–—:;,|")
+            if len(p) >= 28:
+                sentences.append(p)
+    return sentences
+
+
+def _score_sentence(sentence: str, idx: int, title_tokens: set[str]) -> float:
+    low = sentence.lower()
+    score = 0.0
+
+    # Slight lead bonus for introductory sentences (usually describe what the event is)
+    if idx == 0:
+        score += 2.2
+    elif idx == 1:
+        score += 1.6
+    elif idx == 2:
+        score += 1.1
+
+    # Prefer crisp medium-length sentences
+    length = len(sentence)
+    if 60 <= length <= 210:
+        score += 1.5
+    elif 40 <= length < 60 or 210 < length <= 280:
+        score += 0.6
+    elif length > 320:
+        score -= 1.0
+
+    for term, weight in _SIGNAL_TERMS.items():
+        if term in low:
+            score += weight
+
+    # Penalize boilerplate legal/contact/social/rule-warning sentences
+    if any(
+        bad in low
+        for bad in (
+            "terms and conditions",
+            "rights reserved",
+            "whatsapp",
+            "telegram",
+            "instagram",
+            "click here",
+            "follow us",
+            "for queries contact",
+            "email us at",
+            "phone:",
+            "accommodation will",
+            "prohibited actions",
+            "pre-existing projects",
+            "disqualification",
+            "disqualified",
+            "plagiarism",
+            "code of conduct",
+            "violation of",
+            "strictly prohibited",
+            "including, but not limited to.",
+            "not limited to:",
+        )
+    ):
+        score -= 10.0
+
+    # Avoid repeating the exact title verbatim as the entire sentence
+    tokens = set(re.findall(r"[a-z0-9]+", low))
+    if tokens and title_tokens:
+        overlap = len(tokens & title_tokens) / max(1, len(tokens))
+        if overlap > 0.78:
+            score -= 2.5
+
+    return score
+
+
+def _ensure_period(text: str) -> str:
+    t = text.strip()
+    if not t:
+        return ""
+    if t[-1] not in ".!?":
+        return t + "."
+    return t
+
+
+def _trim_sentence(sentence: str, max_len: int = 230) -> str:
+    s = _WS_RE.sub(" ", sentence).strip()
+    if len(s) <= max_len:
+        return _ensure_period(s)
+    cut = s[:max_len].rsplit(" ", 1)[0].rstrip(",;:-–— ")
+    return cut + "…"
+
+
+def build_summary(
+    *,
+    title: str,
+    category: str,
+    mode: str,
+    raw_text: str,
+    organizer: str = "",
+    location_display: str = "",
+    date_display: str = "",
+    deadline_date: str | None = None,
+    prize_text: str = "",
+    team_size: str = "",
+    themes: list[str] | None = None,
+    max_chars: int = 330,
+) -> str:
+    """Produce a clear, grounded 2-3 sentence summary for every event."""
+    clean = strip_html(raw_text)
+    title_tokens = set(re.findall(r"[a-z0-9]+", (title or "").lower()))
+    sentences = _split_sentences(clean)
+
+    chosen: list[str] = []
+    if sentences:
+        scored = [(_score_sentence(s, i, title_tokens), i, s) for i, s in enumerate(sentences)]
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        selected: list[tuple[int, str]] = []
+        seen_norm: set[str] = set()
+        total_len = 0
+        for score, idx, sent in scored:
+            if score < 0.0 and selected:
+                continue
+            norm = re.sub(r"[^a-z0-9]+", "", sent.lower())[:60]
+            if norm in seen_norm:
+                continue
+            seen_norm.add(norm)
+            trimmed = _trim_sentence(sent, max_len=210)
+            if total_len + len(trimmed) > max_chars and selected:
+                break
+            selected.append((idx, trimmed))
+            total_len += len(trimmed) + 1
+            if len(selected) >= 2:
+                break
+        selected.sort(key=lambda x: x[0])
+        chosen = [s for _, s in selected]
+
+    summary = " ".join(chosen).strip()
+
+    # If source description is sparse/missing (common on RSS feeds or short hackathon listings),
+    # compose a crisp factual sentence from the verified metadata fields.
+    if len(summary) < 75:
+        cat_label = CATEGORY_LABELS.get(category, "event")
+        mode_phrase = {
+            "offline": "an in-person",
+            "hybrid": "a hybrid",
+            "online": "an online",
+        }.get(mode, "an upcoming")
+        parts = [f"{title} is {mode_phrase} {cat_label}"]
+        if organizer and organizer.lower() not in title.lower():
+            parts.append(f"hosted by {organizer}")
+        if location_display and mode != "online":
+            parts.append(f"in {location_display}")
+        lead = " ".join(parts) + "."
+        extras: list[str] = []
+        if themes:
+            clean_themes = [t for t in themes if t][:4]
+            if clean_themes:
+                extras.append(f"Focus areas include {', '.join(clean_themes)}.")
+        if date_display:
+            extras.append(f"Scheduled for {date_display}.")
+        elif deadline_date:
+            extras.append(f"Submission deadline is {deadline_date[:10]}.")
+        if prize_text:
+            extras.append(f"Prize pool: {prize_text}.")
+        if team_size:
+            extras.append(f"Team size: {team_size}.")
+
+        if summary:
+            summary = f"{lead} {summary}"
+        else:
+            summary = " ".join([lead] + extras[:2])
+
+    final = _WS_RE.sub(" ", summary).strip()
+    final = re.sub(r"\s+([,.;:!?])", r"\1", final)
+    final = re.sub(r"\(\s*\)", "", final)
+    final = re.sub(r"\(\s+", "(", final)
+    final = re.sub(r"\s+\)", ")", final)
+    final = final.replace(" .", ".").replace(" ,", ",")
+    final = re.sub(r"\s*\(\s*$", "", final).strip()
+    return _WS_RE.sub(" ", final).strip()
+
+
+def build_highlights(
+    *,
+    mode: str,
+    date_display: str = "",
+    deadline_date: str | None = None,
+    prize_text: str = "",
+    team_size: str = "",
+    is_paid: bool | None = None,
+    eligibility: list[str] | None = None,
+    themes: list[str] | None = None,
+    registrations_count: int | None = None,
+) -> list[str]:
+    """Build concise verified fact pills for the detail view."""
+    facts: list[str] = []
+    if mode == "offline":
+        facts.append("In-person attendance")
+    elif mode == "hybrid":
+        facts.append("Hybrid (in-person + online)")
+    elif mode == "online":
+        facts.append("Online participation")
+
+    if prize_text:
+        facts.append(f"Prize: {prize_text}")
+    if team_size:
+        facts.append(f"Team size: {team_size}")
+    if is_paid is False:
+        facts.append("Free registration")
+    elif is_paid is True:
+        facts.append("Paid registration")
+    if deadline_date:
+        facts.append(f"Deadline: {deadline_date[:10]}")
+    elif date_display:
+        facts.append(f"Dates: {date_display}")
+    if registrations_count and registrations_count > 0:
+        facts.append(f"{registrations_count:,} registered")
+    if eligibility:
+        facts.append(f"Eligible: {', '.join(eligibility[:3])}")
+    if themes:
+        facts.append(f"Tracks: {', '.join(themes[:4])}")
+    return facts[:8]

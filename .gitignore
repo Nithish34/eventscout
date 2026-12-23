@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime SQLite database (auto-generated & auto-collected on startup)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+.env

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EventScout — Nearest Hackathons, Paper Presentations & Tech Events</title>
+  <meta
+    name="description"
+    content="Autonomous event discovery platform that continuously gathers hackathons, paper presentations, workshops, ideathons, and conferences, highlights the nearest event to your location, and summarizes every event on one page."
+  />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28' fill='none'%3E%3Ccircle cx='14' cy='14' r='12' stroke='%230d5c54' stroke-width='2.4' fill='%23f6f5f1'/%3E%3Cpath d='M14 5.5L17 14L14 22.5L11 14L14 5.5Z' fill='%230d5c54'/%3E%3Ccircle cx='14' cy='14' r='2.2' fill='%23ffffff'/%3E%3C/svg%3E"
+  />
+
+  <!-- Fonts: Newsreader (editorial display), Inter (crisp UI), JetBrains Mono (tabular distances/dates) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Leaflet interactive map -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+    defer
+  ></script>
+
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="site-header" role="banner">
+    <div class="container header-inner">
+      <a href="#top" class="brand" id="brand-home" aria-label="EventScout Home">
+        <svg class="brand-mark" width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <circle cx="14" cy="14" r="12" stroke="currentColor" stroke-width="2" />
+          <path d="M14 5.5L17.2 14L14 22.5L10.8 14L14 5.5Z" fill="currentColor" opacity="0.16" />
+          <path d="M14 6.5L16.5 14L14 14L11.5 14L14 6.5Z" fill="currentColor" />
+          <circle cx="14" cy="14" r="2.2" fill="#FFFFFF" stroke="currentColor" stroke-width="1.6" />
+        </svg>
+        <span class="brand-name">EventScout</span>
+      </a>
+
+      <div class="header-controls">
+        <button
+          type="button"
+          class="location-trigger"
+          id="open-location-btn"
+          aria-haspopup="dialog"
+          aria-controls="location-modal"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0Z" />
+            <circle cx="12" cy="10" r="3" />
+          </svg>
+          <span class="location-trigger-text">
+            <span id="header-location-label">Bengaluru, India</span>
+            <span id="header-location-meta" class="location-meta">Default · Change</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="sync-trigger"
+          id="open-collector-btn"
+          aria-haspopup="dialog"
+          aria-controls="collector-drawer"
+          title="Autonomous collector status and manual refresh"
+        >
+          <svg id="sync-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span id="header-sync-label">Auto-Sync</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container main-content">
+    <!-- Nearest Event Spotlight Hero -->
+    <section class="nearest-hero" id="nearest-hero" aria-labelledby="nearest-title">
+      <div class="nearest-copy">
+        <div class="eyebrow-row">
+          <span class="eyebrow" id="nearest-eyebrow">Nearest Event to You</span>
+          <span class="eyebrow-sep" aria-hidden="true">·</span>
+          <span class="eyebrow-note" id="nearest-scope-note">Auto-collected from 5 live sources</span>
+        </div>
+
+        <h1 class="nearest-title" id="nearest-title">Finding the nearest upcoming event…</h1>
+
+        <div class="nearest-stats" id="nearest-stats">
+          <span class="distance-pill" id="nearest-distance">— km away</span>
+          <span class="cat-badge" id="nearest-category">Loading</span>
+          <span class="mode-tag" id="nearest-mode">In-Person</span>
+          <span class="mono-meta" id="nearest-date"></span>
+        </div>
+
+        <p class="nearest-summary" id="nearest-summary">
+          EventScout autonomously gathers hackathons, paper presentations, workshops, ideathons, and technical conferences, then calculates great-circle distance from your current location.
+        </p>
+
+        <div class="nearest-venue-line" id="nearest-venue-line"></div>
+
+        <div class="nearest-actions">
+          <a
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-primary"
+            id="nearest-open-link"
+          >
+            Open Event Page
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M7 17L17 7" />
+              <path d="M7 7h10v10" />
+            </svg>
+          </a>
+          <button type="button" class="btn btn-secondary" id="nearest-brief-btn">
+            Read Full Brief
+          </button>
+          <button type="button" class="btn btn-ghost" id="nearest-map-btn">
+            Locate on Map
+          </button>
+        </div>
+
+        <div class="gps-banner" id="gps-banner" hidden>
+          <span id="gps-banner-text">Using Bengaluru as default location.</span>
+          <button type="button" class="inline-action" id="banner-use-gps-btn">Use my GPS</button>
+          <button type="button" class="inline-action muted" id="banner-dismiss-btn" aria-label="Dismiss location notice">Dismiss</button>
+        </div>
+      </div>
+
+      <div class="nearest-map-wrap" aria-label="Interactive nearby events map">
+        <div id="hero-map" class="hero-map"></div>
+        <div class="map-overlay-bar">
+          <span id="map-caption">Click any pin to inspect an event summary</span>
+          <button type="button" class="map-recenter-btn" id="map-recenter-btn" title="Recenter on your location">
+            Center
+          </button>
+        </div>
+        <div class="map-fallback" id="map-fallback" hidden>
+          <p>Interactive map tiles couldn't load offline. All event distances and summaries remain fully available below.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Discovery & Filter Controls -->
+    <section class="filter-section" aria-label="Filter and search events">
+      <div class="search-and-controls">
+        <div class="search-box">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input
+            type="search"
+            id="search-input"
+            placeholder="Search hackathons, AI papers, colleges, cities, or themes…"
+            aria-label="Search events"
+            autocomplete="off"
+          />
+          <button type="button" id="search-clear-btn" class="search-clear" aria-label="Clear search" hidden>×</button>
+        </div>
+
+        <div class="control-group">
+          <label class="select-wrap" for="mode-select">
+            <span class="sr-only">Attendance mode</span>
+            <select id="mode-select" aria-label="Filter by mode">
+              <option value="all">All Modes</option>
+              <option value="offline">In-Person</option>
+              <option value="hybrid">Hybrid</option>
+              <option value="online">Online</option>
+            </select>
+          </label>
+
+          <label class="select-wrap" for="radius-select">
+            <span class="sr-only">Maximum distance</span>
+            <select id="radius-select" aria-label="Filter by radius">
+              <option value="">Any Distance</option>
+              <option value="50">Within 50 km</option>
+              <option value="250">Within 250 km</option>
+              <option value="600">Within 600 km</option>
+              <option value="1500">Within 1,500 km</option>
+            </select>
+          </label>
+
+          <label class="select-wrap" for="sort-select">
+            <span class="sr-only">Sort events</span>
+            <select id="sort-select" aria-label="Sort events">
+              <option value="nearest">Nearest First</option>
+              <option value="soonest">Deadline / Soonest</option>
+              <option value="popular">Most Popular</option>
+              <option value="newest">Recently Collected</option>
+            </select>
+          </label>
+
+          <button type="button" class="toggle-chip" id="saved-toggle-btn" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+            </svg>
+            Saved <span id="saved-count" class="count-num">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="category-tabs" id="category-tabs" role="tablist" aria-label="Event categories">
+        <button type="button" class="cat-tab active" data-category="all" role="tab" aria-selected="true">All <span class="tab-count" id="count-all">0</span></button>
+        <button type="button" class="cat-tab" data-category="hackathon" role="tab" aria-selected="false">Hackathons <span class="tab-count" id="count-hackathon">0</span></button>
+        <button type="button" class="cat-tab" data-category="paper_presentation" role="tab" aria-selected="false">Paper Presentations <span class="tab-count" id="count-paper_presentation">0</span></button>
+        <button type="button" class="cat-tab" data-category="conference" role="tab" aria-selected="false">Conferences <span class="tab-count" id="count-conference">0</span></button>
+        <button type="button" class="cat-tab" data-category="workshop" role="tab" aria-selected="false">Workshops <span class="tab-count" id="count-workshop">0</span></button>
+        <button type="button" class="cat-tab" data-category="ideathon" role="tab" aria-selected="false">Ideathons <span class="tab-count" id="count-ideathon">0</span></button>
+        <button type="button" class="cat-tab" data-category="competition" role="tab" aria-selected="false">Competitions <span class="tab-count" id="count-competition">0</span></button>
+      </div>
+    </section>
+
+    <!-- Results Header -->
+    <div class="results-bar">
+      <p class="results-summary" id="results-summary">Loading collected events…</p>
+      <div class="view-toggle" role="group" aria-label="Source filter">
+        <select id="source-select" class="source-select" aria-label="Filter by source">
+          <option value="all">All Sources</option>
+          <option value="unstop">Unstop</option>
+          <option value="devfolio">Devfolio</option>
+          <option value="devpost">Devpost</option>
+          <option value="wikicfp">WikiCFP</option>
+          <option value="confs_tech">Confs.tech</option>
+        </select>
+        <button type="button" class="reset-btn" id="reset-filters-btn" hidden>Reset filters</button>
+      </div>
+    </div>
+
+    <!-- Main Event Feed (every card includes a visible summary) -->
+    <section id="events-container" aria-label="Event listings">
+      <div class="events-grid" id="events-grid-local"></div>
+
+      <div class="online-divider" id="online-divider" hidden>
+        <div class="online-divider-line"></div>
+        <span class="online-divider-label" id="online-divider-label">Online &amp; Global Events — accessible from anywhere</span>
+        <div class="online-divider-line"></div>
+      </div>
+
+      <div class="events-grid" id="events-grid-online"></div>
+
+      <div class="empty-state" id="empty-state" hidden>
+        <h2>No events match these filters</h2>
+        <p id="empty-state-text">Try widening the distance radius, switching categories, or clearing your search query.</p>
+        <button type="button" class="btn btn-secondary" id="empty-reset-btn">Clear all filters</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong class="footer-brand">EventScout</strong>
+        <p class="footer-copy">
+          Autonomously aggregates public listings from Unstop, Devfolio, Devpost, WikiCFP, and Confs.tech on a rolling schedule. Every event displays a grounded summary extracted directly from its source.
+        </p>
+      </div>
+      <div class="footer-meta">
+        <span>Your coordinates stay in your browser.</span>
+        <span id="footer-last-sync">Last sync: —</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Location Picker Modal -->
+  <div class="backdrop" id="location-backdrop" hidden></div>
+  <div
+    class="modal"
+    id="location-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="location-modal-title"
+    hidden
+  >
+    <div class="modal-header">
+      <h2 id="location-modal-title">Set your location</h2>
+      <button type="button" class="icon-close" id="close-location-btn" aria-label="Close location picker">×</button>
+    </div>
+    <p class="modal-desc">
+      Used only to compute distance and highlight the nearest in-person or hybrid event.
+    </p>
+
+    <div class="location-quick-actions">
+      <button type="button" class="btn btn-primary" id="modal-gps-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="7" />
+          <circle cx="12" cy="12" r="2" fill="currentColor" />
+          <line x1="12" y1="2" x2="12" y2="5" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+          <line x1="2" y1="12" x2="5" y2="12" />
+          <line x1="19" y1="12" x2="22" y2="12" />
+        </svg>
+        Use My Current GPS
+      </button>
+      <button type="button" class="btn btn-secondary" id="modal-ip-btn">Estimate via IP</button>
+    </div>
+
+    <p class="location-status" id="location-modal-status" role="status" aria-live="polite"></p>
+
+    <form id="location-search-form" class="location-search-form">
+      <input
+        type="text"
+        id="location-search-input"
+        placeholder="Type any city or campus (e.g., Coimbatore, IIT Madras, Austin)…"
+        aria-label="Search city"
+        required
+      />
+      <button type="submit" class="btn btn-secondary">Set</button>
+    </form>
+
+    <div class="preset-label">Popular cities</div>
+    <div class="preset-cities" id="preset-cities"></div>
+  </div>
+
+  <!-- Event Detail Slide-Over Drawer -->
+  <div class="backdrop" id="detail-backdrop" hidden></div>
+  <aside
+    class="drawer"
+    id="detail-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="detail-title"
+    hidden
+  >
+    <div class="drawer-header">
+      <div class="drawer-badges" id="detail-badges"></div>
+      <button type="button" class="icon-close" id="close-detail-btn" aria-label="Close event brief">×</button>
+    </div>
+
+    <div class="drawer-body">
+      <h2 class="drawer-title" id="detail-title"></h2>
+      <p class="drawer-organizer" id="detail-organizer"></p>
+
+      <div class="drawer-highlight-strip" id="detail-distance-strip"></div>
+
+      <section class="drawer-section">
+        <h3>Event Summary</h3>
+        <p class="drawer-summary" id="detail-summary"></p>
+      </section>
+
+      <section class="drawer-section" id="detail-facts-section">
+        <h3>Key Details</h3>
+        <ul class="facts-list" id="detail-facts"></ul>
+      </section>
+
+      <section class="drawer-section" id="detail-meta-section">
+        <h3>Logistics</h3>
+        <dl class="meta-dl" id="detail-meta-dl"></dl>
+      </section>
+
+      <section class="drawer-section" id="detail-desc-section" hidden>
+        <h3>Source Overview</h3>
+        <p class="drawer-raw-desc" id="detail-raw-desc"></p>
+      </section>
+    </div>
+
+    <div class="drawer-footer">
+      <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary" id="detail-external-link">
+        Open Original Page ↗
+      </a>
+      <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" id="detail-directions-link" hidden>
+        Directions
+      </a>
+      <button type="button" class="btn btn-secondary" id="detail-ics-btn">Add .ics</button>
+      <button type="button" class="btn btn-ghost" id="detail-save-btn">Save</button>
+    </div>
+  </aside>
+
+  <!-- Autonomous Collector Status Drawer -->
+  <div class="backdrop" id="collector-backdrop" hidden></div>
+  <aside
+    class="drawer"
+    id="collector-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="collector-title"
+    hidden
+  >
+    <div class="drawer-header">
+      <span class="eyebrow">Autonomous Collection Engine</span>
+      <button type="button" class="icon-close" id="close-collector-btn" aria-label="Close collector status">×</button>
+    </div>
+
+    <div class="drawer-body">
+      <h2 class="drawer-title" id="collector-title">Live Feed &amp; Schedule</h2>
+      <p class="drawer-summary" id="collector-intro">
+        EventScout automatically polls five open event APIs and CFP feeds in the background, deduplicates listings, geocodes venues, and extracts concise summaries.
+      </p>
+
+      <div class="collector-kpis" id="collector-kpis"></div>
+
+      <div class="collector-action-row">
+        <button type="button" class="btn btn-primary" id="collect-now-btn">
+          Collect Events Now
+        </button>
+        <span class="mono-meta" id="collector-next-run">Next auto-sync: —</span>
+      </div>
+
+      <section class="drawer-section">
+        <h3>Source Health (Latest Run)</h3>
+        <div id="collector-sources-list" class="sources-list"></div>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Recent Collection Runs</h3>
+        <div id="collector-runs-list" class="runs-list"></div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Subtle Toast Notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
