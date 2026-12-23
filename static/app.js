@@ -68,6 +68,11 @@
     markerByEventId: new Map(),
     pollTimer: null,
     gpsBannerDismissed: false,
+    dataMode: "auto", // "api" | "static"
+    staticEventsCache: null,
+    staticStatusCache: null,
+    knownPlaces: {},
+    countryCentroids: {},
   };
 
   // --- Helpers ---
@@ -268,9 +273,26 @@
     statusEl.textContent = "Estimating approximate city from IP…";
     statusEl.className = "location-status";
     try {
-      const res = await fetch("/api/detect-location");
-      if (!res.ok) throw new Error("IP location unavailable");
-      const data = await res.json();
+      let data = null;
+      if (state.dataMode === "api") {
+        const res = await fetch("/api/detect-location");
+        if (res.ok) data = await res.json();
+      } else {
+        const res = await fetch("https://ipwho.is/");
+        if (res.ok) {
+          const raw = await res.json();
+          if (raw.success && raw.latitude != null) {
+            const city = raw.city || raw.region || raw.country || "Unknown";
+            const country = raw.country || "";
+            data = {
+              latitude: Number(raw.latitude),
+              longitude: Number(raw.longitude),
+              display_name: country && country !== city ? `${city}, ${country}` : city,
+            };
+          }
+        }
+      }
+      if (!data) throw new Error("IP location unavailable");
       setActiveLocation({
         lat: data.latitude,
         lng: data.longitude,
@@ -284,32 +306,46 @@
     }
   }
 
+  function renderPresetCities(cities) {
+    state.presetCities = cities || [];
+    const wrap = $("preset-cities");
+    wrap.innerHTML = state.presetCities
+      .map(
+        (c) =>
+          `<button type="button" class="preset-city-btn" data-lat="${c.lat}" data-lng="${c.lng}" data-name="${escapeHtml(
+            c.name + (c.country && c.country !== c.name ? ", " + c.country : "")
+          )}">${escapeHtml(c.name)}</button>`
+      )
+      .join("");
+    wrap.querySelectorAll(".preset-city-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setActiveLocation({
+          lat: parseFloat(btn.dataset.lat),
+          lng: parseFloat(btn.dataset.lng),
+          label: btn.dataset.name,
+          kind: "manual",
+        });
+        closeModals();
+      });
+    });
+  }
+
   async function loadPresetCities() {
     try {
-      const res = await fetch("/api/cities");
+      if (state.dataMode === "api") {
+        const res = await fetch("/api/cities");
+        if (res.ok) {
+          const data = await res.json();
+          renderPresetCities(data.cities || []);
+          return;
+        }
+      }
+      const res = await fetch("/static/data/cities.json");
       if (!res.ok) return;
       const data = await res.json();
-      state.presetCities = data.cities || [];
-      const wrap = $("preset-cities");
-      wrap.innerHTML = state.presetCities
-        .map(
-          (c) =>
-            `<button type="button" class="preset-city-btn" data-lat="${c.lat}" data-lng="${c.lng}" data-name="${escapeHtml(
-              c.name + (c.country && c.country !== c.name ? ", " + c.country : "")
-            )}">${escapeHtml(c.name)}</button>`
-        )
-        .join("");
-      wrap.querySelectorAll(".preset-city-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          setActiveLocation({
-            lat: parseFloat(btn.dataset.lat),
-            lng: parseFloat(btn.dataset.lng),
-            label: btn.dataset.name,
-            kind: "manual",
-          });
-          closeModals();
-        });
-      });
+      state.knownPlaces = data.places || {};
+      state.countryCentroids = data.countries || {};
+      renderPresetCities(data.cities || []);
     } catch (_) {}
   }
 
@@ -466,6 +502,119 @@
     setTimeout(() => map.invalidateSize(), 120);
   }
 
+  // --- Client-Side Query Engine (used on Cloudflare Pages / static mode) ---
+  function soonestKey(ev) {
+    const d = ev.deadline_date || ev.start_date || ev.end_date;
+    return d ? [0, String(d).slice(0, 10)] : [1, "9999-99-99"];
+  }
+
+  function compareSoonest(a, b) {
+    const ka = soonestKey(a);
+    const kb = soonestKey(b);
+    if (ka[0] !== kb[0]) return ka[0] - kb[0];
+    return ka[1].localeCompare(kb[1]);
+  }
+
+  function queryStaticEvents(rawEvents) {
+    const uLat = state.location.lat;
+    const uLng = state.location.lng;
+
+    const allEvents = rawEvents.map((ev) => {
+      const hasCoords = ev.latitude != null && ev.longitude != null && ev.mode !== "online";
+      const dist = hasCoords ? Math.round(approxKm(uLat, uLng, Number(ev.latitude), Number(ev.longitude)) * 10) / 10 : null;
+      return { ...ev, distance_km: dist };
+    });
+
+    const countsByCategory = { all: allEvents.length };
+    allEvents.forEach((ev) => {
+      countsByCategory[ev.category] = (countsByCategory[ev.category] || 0) + 1;
+    });
+
+    const pickNearest = (list) => {
+      let cands = list.filter(
+        (ev) => ev.distance_km != null && (ev.mode === "offline" || ev.mode === "hybrid") && (ev.geo_precision === "venue" || ev.geo_precision === "city")
+      );
+      if (!cands.length) cands = list.filter((ev) => ev.distance_km != null);
+      cands.sort((a, b) => a.distance_km - b.distance_km || compareSoonest(a, b));
+      return cands[0] || null;
+    };
+
+    const nearestOverall = pickNearest(allEvents);
+    const qTokens = state.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const maxDist = state.radius ? Number(state.radius) : null;
+
+    const filtered = allEvents.filter((ev) => {
+      if (state.category !== "all" && ev.category !== state.category) return false;
+      if (state.mode !== "all" && ev.mode !== state.mode) return false;
+      if (state.source !== "all" && ev.source !== state.source) return false;
+      if (maxDist != null && ev.mode !== "online") {
+        if (ev.distance_km == null || ev.distance_km > maxDist) return false;
+      }
+      if (qTokens.length) {
+        const hay = [
+          ev.title,
+          ev.summary,
+          ev.organizer,
+          ev.city,
+          ev.state,
+          ev.country,
+          ev.venue,
+          ev.category,
+          (ev.themes || []).join(" "),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!qTokens.every((tok) => hay.includes(tok))) return false;
+      }
+      return true;
+    });
+
+    const nearestInFilter = pickNearest(filtered);
+
+    if (state.sort === "nearest") {
+      filtered.sort((a, b) => {
+        const rank = (e) => {
+          if (e.distance_km != null && e.mode !== "online") {
+            return e.geo_precision === "venue" || e.geo_precision === "city" ? 0 : 1;
+          }
+          return e.mode === "online" ? 2 : 3;
+        };
+        const ra = rank(a);
+        const rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        const da = a.distance_km != null ? a.distance_km : 999999;
+        const db = b.distance_km != null ? b.distance_km : 999999;
+        if (da !== db) return da - db;
+        return compareSoonest(a, b);
+      });
+    } else if (state.sort === "soonest") {
+      filtered.sort((a, b) => compareSoonest(a, b) || (a.distance_km ?? 999999) - (b.distance_km ?? 999999));
+    } else if (state.sort === "popular") {
+      filtered.sort((a, b) => (b.registrations_count || 0) - (a.registrations_count || 0) || (a.distance_km ?? 999999) - (b.distance_km ?? 999999));
+    } else if (state.sort === "newest") {
+      filtered.sort((a, b) => String(b.collected_at || "").localeCompare(String(a.collected_at || "")) || (b.id - a.id));
+    }
+
+    return {
+      nearest_event: nearestInFilter || nearestOverall,
+      nearest_overall: nearestOverall,
+      nearest_is_filtered: Boolean(nearestInFilter && (state.category !== "all" || qTokens.length)),
+      events: filtered,
+      total: filtered.length,
+      counts_by_category: countsByCategory,
+    };
+  }
+
+  async function ensureStaticEvents(forceReload = false) {
+    if (!forceReload && state.staticEventsCache) return state.staticEventsCache;
+    const res = await fetch("/static/data/events.json", forceReload ? { cache: "no-store" } : undefined);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    state.staticEventsCache = payload.events || [];
+    return state.staticEventsCache;
+  }
+
   // --- Data Fetching ---
   async function fetchEvents() {
     const gridLocal = $("events-grid-local");
@@ -475,23 +624,28 @@
         .join("");
     }
 
-    const params = new URLSearchParams({
-      lat: String(state.location.lat),
-      lng: String(state.location.lng),
-      category: state.category,
-      mode: state.mode,
-      source: state.source,
-      sort: state.sort,
-      include_online: "true",
-      limit: "300",
-    });
-    if (state.q.trim()) params.set("q", state.q.trim());
-    if (state.radius) params.set("max_distance_km", state.radius);
-
     try {
-      const res = await fetch(`/api/events?${params.toString()}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      let data;
+      if (state.dataMode === "api") {
+        const params = new URLSearchParams({
+          lat: String(state.location.lat),
+          lng: String(state.location.lng),
+          category: state.category,
+          mode: state.mode,
+          source: state.source,
+          sort: state.sort,
+          include_online: "true",
+          limit: "300",
+        });
+        if (state.q.trim()) params.set("q", state.q.trim());
+        if (state.radius) params.set("max_distance_km", state.radius);
+        const res = await fetch(`/api/events?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        data = await res.json();
+      } else {
+        const raw = await ensureStaticEvents(false);
+        data = queryStaticEvents(raw);
+      }
 
       state.events = data.events || [];
       state.nearestEvent = data.nearest_event || data.nearest_overall || null;
@@ -509,11 +663,23 @@
     }
   }
 
-  async function fetchStatus(updateDrawer = false) {
+  async function fetchStatus(updateDrawer = false, forceReload = false) {
     try {
-      const res = await fetch("/api/status");
-      if (!res.ok) return null;
-      const status = await res.json();
+      let status;
+      if (state.dataMode === "api") {
+        const res = await fetch("/api/status");
+        if (!res.ok) return null;
+        status = await res.json();
+      } else {
+        if (!forceReload && state.staticStatusCache) {
+          status = state.staticStatusCache;
+        } else {
+          const res = await fetch("/static/data/status.json", forceReload ? { cache: "no-store" } : undefined);
+          if (!res.ok) return null;
+          status = await res.json();
+          state.staticStatusCache = status;
+        }
+      }
 
       const syncBtn = $("open-collector-btn");
       const syncLabel = $("header-sync-label");
@@ -522,12 +688,13 @@
         syncLabel.textContent = "Syncing…";
       } else {
         syncBtn.classList.remove("syncing");
-        const last = status.last_run?.finished_at;
+        const last = status.last_run?.finished_at || status.generated_at;
         syncLabel.textContent = last ? `Synced ${relativeTime(last)}` : "Auto-Sync";
       }
 
-      $("footer-last-sync").textContent = status.last_run?.finished_at
-        ? `Last sync: ${relativeTime(status.last_run.finished_at)} · ${status.total_events} active events`
+      const syncStamp = status.last_run?.finished_at || status.generated_at;
+      $("footer-last-sync").textContent = syncStamp
+        ? `Last sync: ${relativeTime(syncStamp)} · ${status.total_events} active events`
         : `${status.total_events} active events`;
 
       if (updateDrawer) {
@@ -797,12 +964,14 @@
   async function openEventDetail(eventId) {
     let ev = state.events.find((e) => e.id === eventId);
     if (!ev && state.nearestEvent?.id === eventId) ev = state.nearestEvent;
-    try {
-      const res = await fetch(
-        `/api/events/${eventId}?lat=${state.location.lat}&lng=${state.location.lng}`
-      );
-      if (res.ok) ev = await res.json();
-    } catch (_) {}
+    if (state.dataMode === "api") {
+      try {
+        const res = await fetch(
+          `/api/events/${eventId}?lat=${state.location.lat}&lng=${state.location.lng}`
+        );
+        if (res.ok) ev = await res.json();
+      } catch (_) {}
+    }
     if (!ev) return;
 
     state.activeDetailEvent = ev;
@@ -922,13 +1091,20 @@
       </div>
     `;
 
+    const isStaticMode = status.mode === "static_pages" || state.dataMode === "static";
     $("collector-next-run").textContent = status.collecting
       ? "Sync in progress…"
+      : isStaticMode
+      ? `Auto-runs every ${Math.round((status.interval_minutes || 360) / 60)}h via GitHub Actions`
       : `Next auto-sync: ${formatTimeUntil(status.next_run_at)}`;
 
     const btn = $("collect-now-btn");
     btn.disabled = Boolean(status.collecting);
-    btn.textContent = status.collecting ? "Collecting from 5 sources…" : "Collect Events Now";
+    btn.textContent = status.collecting
+      ? "Collecting from 5 sources…"
+      : isStaticMode
+      ? "Reload Latest Snapshot"
+      : "Collect Events Now";
 
     const latestSources = status.last_run?.sources || {};
     const sourceKeys = ["unstop", "devfolio", "devpost", "wikicfp", "confs_tech"];
@@ -972,6 +1148,22 @@
 
   async function triggerManualCollect() {
     const btn = $("collect-now-btn");
+    if (state.dataMode === "static") {
+      btn.disabled = true;
+      btn.textContent = "Reloading snapshot…";
+      try {
+        await ensureStaticEvents(true);
+        const st = await fetchStatus(true, true);
+        await fetchEvents();
+        showToast(`Loaded latest snapshot · ${st?.total_events || state.events.length} events`);
+      } catch (_) {
+        showToast("Could not reload event snapshot");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Reload Latest Snapshot";
+      }
+      return;
+    }
     btn.disabled = true;
     btn.textContent = "Starting collection…";
     try {
@@ -1061,12 +1253,47 @@
       statusEl.textContent = `Looking up "${q}"…`;
       statusEl.className = "location-status";
       try {
-        const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || "Location not found");
+        let data = null;
+        if (state.dataMode === "api") {
+          const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || "Location not found");
+          }
+          data = await res.json();
+        } else {
+          const norm = q.toLowerCase().replace(/[(),\-\/\.]+/g, " ").replace(/\s+/g, " ").trim();
+          const hit = state.knownPlaces[norm];
+          if (hit) {
+            data = { latitude: hit[0], longitude: hit[1], display_name: hit[2] };
+          } else {
+            // Substring match against known places
+            const key = Object.keys(state.knownPlaces)
+              .sort((a, b) => b.length - a.length)
+              .find((k) => k.length >= 4 && norm.includes(k));
+            if (key) {
+              const m = state.knownPlaces[key];
+              data = { latitude: m[0], longitude: m[1], display_name: m[2] };
+            } else {
+              // Live OpenStreetMap Nominatim lookup from browser
+              const nRes = await fetch(
+                `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1`
+              );
+              if (nRes.ok) {
+                const nArr = await nRes.json();
+                if (Array.isArray(nArr) && nArr.length) {
+                  const parts = String(nArr[0].display_name || q).split(",").map((s) => s.trim());
+                  data = {
+                    latitude: Number(nArr[0].lat),
+                    longitude: Number(nArr[0].lon),
+                    display_name: parts.length >= 2 ? `${parts[0]}, ${parts[1]}` : parts[0],
+                  };
+                }
+              }
+            }
+          }
+          if (!data) throw new Error(`Could not locate "${q}". Try a city or town name.`);
         }
-        const data = await res.json();
         setActiveLocation({
           lat: data.latitude,
           lng: data.longitude,
@@ -1173,10 +1400,31 @@
     $("empty-reset-btn").addEventListener("click", resetFilters);
   }
 
+  async function detectDataMode() {
+    const host = window.location.hostname;
+    const isLocalHost = host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0";
+    if (!isLocalHost) {
+      state.dataMode = "static";
+      return;
+    }
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      if (res.ok) {
+        const ct = res.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          state.dataMode = "api";
+          return;
+        }
+      }
+    } catch (_) {}
+    state.dataMode = "static";
+  }
+
   // --- Boot ---
   async function init() {
     bindEvents();
     updateLocationUI();
+    await detectDataMode();
     await Promise.all([loadPresetCities(), fetchEvents(), fetchStatus(false)]);
 
     // If Leaflet finishes loading slightly after DOMContentLoaded, ensure map renders

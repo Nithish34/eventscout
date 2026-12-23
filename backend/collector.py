@@ -1076,7 +1076,8 @@ def collect_confs_tech(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             date_display = _format_date_range(start_date, end_date)
             topic_label = topic.upper() if topic in ("ux",) else topic.title()
 
-            desc_parts = [f"{name} is a {mode} {topic_label} technology conference"]
+            mode_phrase = {"offline": "an in-person", "hybrid": "a hybrid", "online": "an online"}.get(mode, "an upcoming")
+            desc_parts = [f"{name} is {mode_phrase} {topic_label} technology conference"]
             if location_display and mode != "online":
                 desc_parts[0] += f" taking place in {location_display}"
             desc_parts[0] += "."

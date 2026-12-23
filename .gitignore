@@ -17,3 +17,6 @@ data/*.sqlite*
 .DS_Store
 Thumbs.db
 .env
+
+# Generated Cloudflare Pages output (built by scripts/build_pages.py)
+dist/

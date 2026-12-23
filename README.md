@@ -50,3 +50,18 @@ Then open `http://localhost:8000` in your browser.
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## Deploying to Cloudflare Pages
+
+EventScout ships with a dual-mode frontend (`static/app.js`) that works both against the local FastAPI backend and as a zero-server static site on **Cloudflare Pages**, powered by a scheduled **GitHub Actions** workflow ([`.github/workflows/collect-events.yml`](.github/workflows/collect-events.yml)) that autonomously refreshes `static/data/*.json` every 6 hours.
+
+- **Option 1 — Git integration (recommended, auto-deploys on every refresh):**
+  1. In the Cloudflare Dashboard, go to **Workers & Pages → Create → Pages → Connect to Git** and select `Nithish34/eventscout`.
+  2. Set **Framework preset** to `None`, **Build command** to `python3 scripts/build_pages.py`, and **Build output directory** to `dist`.
+  3. Click **Save and Deploy**. Every 6 hours, GitHub Actions updates `static/data/*.json` on `main` and Cloudflare Pages redeploys automatically.
+- **Option 2 — Wrangler CLI:**
+  ```bash
+  python3 scripts/build_pages.py
+  npx wrangler pages deploy dist --project-name=eventscout
+  ```
+
