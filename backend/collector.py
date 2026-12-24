@@ -19,12 +19,14 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .db import (
     finish_collector_run,
     get_connection,
+    prune_expired_events,
     start_collector_run,
     upsert_event,
 )
@@ -228,6 +230,8 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
         ("all", "research paper", "paper_presentation", 15),
         ("all", "symposium", "paper_presentation", 15),
         ("all", "ideathon", "ideathon", 20),
+        ("competitions", "coding", "competition", 18),
+        ("competitions", "robotics", "competition", 12),
     ]
     seen_ids: set[int] = set()
     events: list[dict[str, Any]] = []
@@ -350,6 +354,30 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                     )
                 ):
                     continue
+            if default_cat == "competition" and category == "competition":
+                comp_low = f"{title} {clean_desc[:350]}".lower()
+                if not any(
+                    kw in comp_low
+                    for kw in (
+                        "coding",
+                        "programming",
+                        "algorithm",
+                        "robot",
+                        "ai",
+                        "machine learning",
+                        "data science",
+                        "cyber",
+                        "software",
+                        "web",
+                        "hardware",
+                        "iot",
+                        "engineering",
+                        "embedded",
+                        "circuit",
+                        "blockchain",
+                    )
+                ):
+                    continue
 
             # Coordinates: prefer API-supplied lat/lng if present, else geocode
             lat: float | None = None
@@ -456,6 +484,7 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                     "is_paid": is_paid,
                     "registrations_count": reg_count,
                     "themes": themes[:6],
+                    "eligibility": eligibility[:6],
                     "url": seo_url,
                     "image_url": image_url,
                 }
@@ -647,6 +676,10 @@ def _parse_devpost_period(period: str) -> tuple[str | None, str | None]:
     if m3:
         mon1, d1, yr1, mon2, d2, yr2 = m3.groups()
         return _parse_human_date(f"{mon1} {d1}, {yr1}"), _parse_human_date(f"{mon2} {d2}, {yr2}")
+    # Single-day dates such as "Feb 06, 2027"
+    single = _parse_human_date(s)
+    if single:
+        return single, single
     return None, None
 
 
@@ -906,28 +939,32 @@ def collect_wikicfp(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 }
             )
 
-    # Prioritize India CFPs first, then fetch detail pages for up to 16 CFPs to stay fast & polite
+    # Prioritize India CFPs first, then fetch detail pages concurrently (max 4 workers) for up to 32 CFPs
     candidates.sort(key=lambda c: (0 if c["is_india"] else 1))
+    non_expired_cands = [c for c in candidates[:32] if not _is_expired(c["start_date"], c["end_date"], None)]
+    details_by_guid: dict[str, dict[str, str]] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        future_map = {pool.submit(_fetch_wikicfp_detail, c["link"]): c["guid"] for c in non_expired_cands}
+        for fut in as_completed(future_map):
+            guid = future_map[fut]
+            try:
+                details_by_guid[guid] = fut.result() or {}
+            except Exception:
+                details_by_guid[guid] = {}
+
     events: list[dict[str, Any]] = []
-    detail_fetches = 0
-
-    for c in candidates[:32]:
-        if _is_expired(c["start_date"], c["end_date"], None):
-            continue
-
+    for c in non_expired_cands:
         deadline_date = None
         cfp_text = ""
         target_url = c["link"]
 
-        if detail_fetches < 14:
-            detail_fetches += 1
-            detail = _fetch_wikicfp_detail(c["link"])
-            if detail.get("deadline"):
-                deadline_date = _parse_human_date(detail["deadline"])
-            if detail.get("cfp_text"):
-                cfp_text = detail["cfp_text"]
-            if detail.get("official_url") and detail["official_url"].startswith("http"):
-                target_url = detail["official_url"]
+        detail = details_by_guid.get(c["guid"]) or {}
+        if detail.get("deadline"):
+            deadline_date = _parse_human_date(detail["deadline"])
+        if detail.get("cfp_text"):
+            cfp_text = detail["cfp_text"]
+        if detail.get("official_url") and detail["official_url"].startswith("http"):
+            target_url = detail["official_url"]
 
         if _is_expired(c["start_date"], c["end_date"], deadline_date):
             continue
@@ -1040,7 +1077,7 @@ def collect_confs_tech(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
 
         # Prefer India conferences + a curated sample of upcoming global conferences per topic
         india_items = [x for x in items if (x.get("country") or "").lower() == "india"]
-        other_items = [x for x in items if (x.get("country") or "").lower() != "india"][:4]
+        other_items = [x for x in items if (x.get("country") or "").lower() != "india"][:6]
 
         for item in india_items + other_items:
             name = strip_html(item.get("name") or "").strip()
@@ -1209,6 +1246,12 @@ def run_collection(trigger: str = "manual") -> dict[str, Any]:
                 "duration_ms": int((time.monotonic() - st) * 1000),
                 "error": err_msg,
             }
+
+        # Prune events whose latest known date is safely in the past
+        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()
+        pruned_count = prune_expired_events(conn, cutoff)
+        if pruned_count:
+            logger.info("Pruned %d expired events (cutoff=%s)", pruned_count, cutoff)
 
         duration_ms = int((time.monotonic() - t0) * 1000)
         ok_sources = sum(1 for v in sources_report.values() if v["status"] == "ok")

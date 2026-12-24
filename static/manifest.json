@@ -1,0 +1,24 @@
+{
+  "name": "EventScout",
+  "short_name": "EventScout",
+  "description": "Autonomous discovery for nearest hackathons, paper presentations, conferences, workshops, and ideathons with grounded summaries.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f5f1",
+  "theme_color": "#0d5c54",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230d5c54'/%3E%3Ccircle cx='96' cy='96' r='58' fill='none' stroke='%23f6f5f1' stroke-width='10'/%3E%3Cpath d='M96 46L116 96L96 146L76 96Z' fill='%23f6f5f1'/%3E%3Ccircle cx='96' cy='96' r='12' fill='%230d5c54'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='104' fill='%230d5c54'/%3E%3Ccircle cx='256' cy='256' r='154' fill='none' stroke='%23f6f5f1' stroke-width='26'/%3E%3Cpath d='M256 122L310 256L256 390L202 256Z' fill='%23f6f5f1'/%3E%3Ccircle cx='256' cy='256' r='32' fill='%230d5c54'/%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

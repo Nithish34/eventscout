@@ -8,6 +8,8 @@
     name="description"
     content="Autonomous event discovery platform that continuously gathers hackathons, paper presentations, workshops, ideathons, and conferences, highlights the nearest event to your location, and summarizes every event on one page."
   />
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0d5c54" />
   <link
     rel="icon"
     type="image/svg+xml"
@@ -22,14 +24,29 @@
     rel="stylesheet"
   />
 
-  <!-- Leaflet interactive map -->
+  <!-- Leaflet interactive map + MarkerCluster -->
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
     crossorigin=""
   />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"
+    crossorigin=""
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"
+    crossorigin=""
+  />
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+    defer
+  ></script>
+  <script
+    src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"
     crossorigin=""
     defer
   ></script>
@@ -204,6 +221,28 @@
             </select>
           </label>
 
+          <label class="select-wrap" for="fee-select">
+            <span class="sr-only">Registration fee</span>
+            <select id="fee-select" aria-label="Filter by fee">
+              <option value="all">Any Fee</option>
+              <option value="free">Free</option>
+              <option value="paid">Paid</option>
+            </select>
+          </label>
+
+          <label class="select-wrap" for="team-select">
+            <span class="sr-only">Team format</span>
+            <select id="team-select" aria-label="Filter by team format">
+              <option value="all">Any Team</option>
+              <option value="solo">Solo</option>
+              <option value="team">Team</option>
+            </select>
+          </label>
+
+          <button type="button" class="toggle-chip" id="closing-soon-btn" aria-pressed="false">
+            Closing Soon
+          </button>
+
           <button type="button" class="toggle-chip" id="saved-toggle-btn" aria-pressed="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
@@ -227,7 +266,11 @@
     <!-- Results Header -->
     <div class="results-bar">
       <p class="results-summary" id="results-summary">Loading collected events…</p>
-      <div class="view-toggle" role="group" aria-label="Source filter">
+      <div class="view-toggle" role="group" aria-label="View and source controls">
+        <div class="segmented-toggle" role="group" aria-label="Display mode">
+          <button type="button" class="seg-btn active" id="view-list-btn" aria-pressed="true">List</button>
+          <button type="button" class="seg-btn" id="view-map-btn" aria-pressed="false">Map</button>
+        </div>
         <select id="source-select" class="source-select" aria-label="Filter by source">
           <option value="all">All Sources</option>
           <option value="unstop">Unstop</option>
@@ -240,9 +283,21 @@
       </div>
     </div>
 
+    <!-- Full-Screen Clustered Map View -->
+    <section id="full-map-section" class="full-map-section" aria-label="Full interactive event map" hidden>
+      <div class="full-map-bar">
+        <span id="full-map-status">Showing mapped in-person &amp; hybrid events</span>
+        <button type="button" class="map-recenter-btn" id="full-map-fit-btn">Fit all pins</button>
+      </div>
+      <div id="full-map" class="full-map-canvas"></div>
+    </section>
+
     <!-- Main Event Feed (every card includes a visible summary) -->
     <section id="events-container" aria-label="Event listings">
       <div class="events-grid" id="events-grid-local"></div>
+      <div class="load-more-wrap" id="load-more-local-wrap" hidden>
+        <button type="button" class="btn btn-secondary load-more-btn" id="load-more-local-btn">Show more events</button>
+      </div>
 
       <div class="online-divider" id="online-divider" hidden>
         <div class="online-divider-line"></div>
@@ -251,6 +306,9 @@
       </div>
 
       <div class="events-grid" id="events-grid-online"></div>
+      <div class="load-more-wrap" id="load-more-online-wrap" hidden>
+        <button type="button" class="btn btn-secondary load-more-btn" id="load-more-online-btn">Show more online events</button>
+      </div>
 
       <div class="empty-state" id="empty-state" hidden>
         <h2>No events match these filters</h2>
@@ -406,6 +464,16 @@
         <button type="button" class="btn btn-primary" id="collect-now-btn">
           Collect Events Now
         </button>
+        <a
+          href="https://github.com/Nithish34/eventscout/actions/workflows/collect-events.yml"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-secondary"
+          id="collector-actions-link"
+          hidden
+        >
+          View runs ↗
+        </a>
         <span class="mono-meta" id="collector-next-run">Next auto-sync: —</span>
       </div>
 

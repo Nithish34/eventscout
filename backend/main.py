@@ -198,6 +198,30 @@ def detect_ip_location() -> dict[str, Any]:
     raise HTTPException(status_code=503, detail="Automatic IP location unavailable. Use GPS or pick a city.")
 
 
+def _is_event_expired(ev: dict[str, Any], today_iso: str) -> bool:
+    known = [str(d)[:10] for d in (ev.get("end_date"), ev.get("start_date"), ev.get("deadline_date")) if d]
+    if not known:
+        return False
+    return max(known) < today_iso
+
+
+def _is_solo_event(ev: dict[str, Any]) -> bool:
+    ts = (ev.get("team_size") or "").lower()
+    return "individual" in ts or ts.strip() == "1" or ts.startswith("1–") or ts.startswith("1-")
+
+
+def _is_closing_soon(ev: dict[str, Any], today_dt) -> bool:
+    d = ev.get("deadline_date") or ev.get("start_date") or ev.get("end_date")
+    if not d:
+        return False
+    try:
+        target = datetime.strptime(str(d)[:10], "%Y-%m-%d").date()
+        delta = (target - today_dt).days
+        return 0 <= delta <= 7
+    except ValueError:
+        return False
+
+
 @app.get("/api/events")
 def list_events(
     lat: float | None = Query(None, ge=-90.0, le=90.0),
@@ -205,6 +229,9 @@ def list_events(
     category: str = Query("all"),
     mode: str = Query("all"),
     source: str = Query("all"),
+    fee: str = Query("all"),
+    team: str = Query("all"),
+    closing_soon: bool = Query(False),
     q: str = Query(""),
     sort: str = Query("nearest"),
     max_distance_km: float | None = Query(None, gt=0),
@@ -218,7 +245,13 @@ def list_events(
     finally:
         conn.close()
 
-    all_events = [_attach_distance(row_to_event_dict(r), lat, lng) for r in rows]
+    today_dt = datetime.now(timezone.utc).date()
+    today_iso = today_dt.isoformat()
+    all_events = [
+        _attach_distance(row_to_event_dict(r), lat, lng)
+        for r in rows
+    ]
+    all_events = [ev for ev in all_events if not _is_event_expired(ev, today_iso)]
 
     # Global counts for clean filter pills
     counts_by_category: dict[str, int] = {"all": len(all_events)}
@@ -247,6 +280,8 @@ def list_events(
     cat_filter = category.strip().lower()
     mode_filter = mode.strip().lower()
     src_filter = source.strip().lower()
+    fee_filter = fee.strip().lower()
+    team_filter = team.strip().lower()
 
     filtered: list[dict[str, Any]] = []
     for ev in all_events:
@@ -255,6 +290,16 @@ def list_events(
         if mode_filter and mode_filter != "all" and ev["mode"] != mode_filter:
             continue
         if src_filter and src_filter != "all" and ev["source"] != src_filter:
+            continue
+        if fee_filter == "free" and ev.get("is_paid") is not False:
+            continue
+        if fee_filter == "paid" and ev.get("is_paid") is not True:
+            continue
+        if team_filter == "solo" and not _is_solo_event(ev):
+            continue
+        if team_filter == "team" and (not ev.get("team_size") or _is_solo_event(ev)):
+            continue
+        if closing_soon and not _is_closing_soon(ev, today_dt):
             continue
         if not include_online and ev["mode"] == "online":
             continue

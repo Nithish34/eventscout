@@ -1447,6 +1447,124 @@ button {
   color: var(--warm);
 }
 
+/* Urgency & Countdown Badge */
+.urgency-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--warm-soft);
+  color: var(--warm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.urgency-badge.urgent {
+  background: var(--warm);
+  color: #ffffff;
+}
+
+/* Segmented List / Map Toggle */
+.segmented-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: calc(var(--radius-md) - 3px);
+  transition: all 0.14s ease;
+}
+
+.seg-btn:hover {
+  color: var(--ink);
+}
+
+.seg-btn.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+
+/* Full-Screen Clustered Map View */
+.full-map-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 24px;
+}
+
+.full-map-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.full-map-canvas {
+  width: 100%;
+  height: clamp(460px, 68dvh, 720px);
+  background: #eae8e1;
+  z-index: 1;
+}
+
+/* Harmonized MarkerCluster circles */
+.marker-cluster-small,
+.marker-cluster-medium,
+.marker-cluster-large {
+  background-color: rgba(13, 92, 84, 0.2);
+}
+
+.marker-cluster-small div,
+.marker-cluster-medium div,
+.marker-cluster-large div {
+  background-color: #0d5c54;
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.marker-cluster-large {
+  background-color: rgba(179, 73, 25, 0.24);
+}
+
+.marker-cluster-large div {
+  background-color: #b34919;
+}
+
+/* Load More Pagination */
+.load-more-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 22px 0 6px;
+}
+
+.load-more-btn {
+  min-width: 210px;
+  min-height: 42px;
+}
+
 /* Toast */
 .toast {
   position: fixed;
@@ -1754,7 +1872,24 @@ button {
   }
 
   .view-toggle {
+    flex-wrap: wrap;
     justify-content: space-between;
+    gap: 8px;
+  }
+
+  .seg-btn {
+    min-height: 36px;
+    padding: 6px 14px;
+  }
+
+  .full-map-canvas {
+    height: 62dvh;
+    min-height: 380px;
+  }
+
+  .load-more-btn {
+    width: 100%;
+    min-height: 44px;
   }
 
   .source-select {

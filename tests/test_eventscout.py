@@ -203,27 +203,39 @@ class TestDatabaseAndAPI(unittest.TestCase):
 
     def test_nearest_changes_with_location(self):
         # From Chennai -> Chennai AI Hack must be nearest
-        r1 = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
+        r1 = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", fee="all", team="all", closing_soon=False, q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
         self.assertEqual(r1["nearest_event"]["title"], "Chennai AI Hack 2027")
         self.assertLess(r1["nearest_event"]["distance_km"], 20.0)
         self.assertEqual(r1["total"], 3)
 
         # From Pune -> Pune Research Paper Symposium must be nearest
-        r2 = list_events(lat=18.5204, lng=73.8567, category="all", mode="all", source="all", q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
+        r2 = list_events(lat=18.5204, lng=73.8567, category="all", mode="all", source="all", fee="all", team="all", closing_soon=False, q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
         self.assertEqual(r2["nearest_event"]["title"], "Pune Research Paper Symposium 2027")
         self.assertAlmostEqual(r2["nearest_event"]["distance_km"], 0.0, places=1)
 
     def test_category_filter_and_summary_presence(self):
-        r = list_events(lat=13.0827, lng=80.2707, category="paper_presentation", mode="all", source="all", q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
+        r = list_events(lat=13.0827, lng=80.2707, category="paper_presentation", mode="all", source="all", fee="all", team="all", closing_soon=False, q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
         self.assertEqual(r["total"], 1)
         ev = r["events"][0]
         self.assertEqual(ev["category"], "paper_presentation")
         self.assertTrue(len(ev["summary"]) > 20)
 
     def test_radius_filter(self):
-        r = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", q="", sort="nearest", max_distance_km=50.0, include_online=False, limit=60, offset=0)
+        r = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", fee="all", team="all", closing_soon=False, q="", sort="nearest", max_distance_km=50.0, include_online=False, limit=60, offset=0)
         self.assertEqual(r["total"], 1)
         self.assertEqual(r["events"][0]["city"], "Chennai")
+
+    def test_fee_and_team_filters(self):
+        r_free = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", fee="free", team="all", closing_soon=False, q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
+        self.assertEqual(r_free["total"], 2)
+
+        r_solo = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", fee="all", team="solo", closing_soon=False, q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
+        self.assertEqual(r_solo["total"], 1)
+        self.assertEqual(r_solo["events"][0]["city"], "Pune")
+
+        r_team = list_events(lat=13.0827, lng=80.2707, category="all", mode="all", source="all", fee="all", team="team", closing_soon=False, q="", sort="nearest", max_distance_km=None, include_online=True, limit=60, offset=0)
+        self.assertEqual(r_team["total"], 1)
+        self.assertEqual(r_team["events"][0]["city"], "Chennai")
 
     def test_event_detail_and_status(self):
         ev = get_event_detail(1, lat=13.0827, lng=80.2707)
@@ -231,6 +243,67 @@ class TestDatabaseAndAPI(unittest.TestCase):
 
         st = get_status()
         self.assertEqual(st["total_events"], 3)
+
+
+class TestV2Upgrades(unittest.TestCase):
+    def test_devpost_single_day_parser(self):
+        from backend.collector import _parse_devpost_period
+
+        self.assertEqual(_parse_devpost_period("Oct 09, 2026"), ("2026-10-09", "2026-10-09"))
+        self.assertEqual(_parse_devpost_period("Feb 06, 2027"), ("2027-02-06", "2027-02-06"))
+        self.assertEqual(_parse_devpost_period("Dec 22 - 28, 2026"), ("2026-12-22", "2026-12-28"))
+
+    def test_expanded_geocoder_hubs(self):
+        for place in ("Haikou, China", "Xi'an, China", "Charlottesville, VA, USA", "Drexel University", "Saylani IT Training"):
+            lat, lng, prec = resolve_event_coordinates(raw_location=place, mode="offline")
+            self.assertEqual(prec, "city", f"Expected city precision for {place}, got {prec}")
+            self.assertIsNotNone(lat)
+            self.assertIsNotNone(lng)
+
+    def test_geocode_cache_roundtrip_and_prune(self):
+        from backend.db import export_geocode_cache, import_geocode_cache, prune_expired_events, set_cached_geocode
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "rt.db"
+            init_db(dbp)
+            conn = get_connection(dbp)
+            try:
+                set_cached_geocode(conn, "mytesttown", "My Test Town", 11.1, 77.2, "city")
+                exported = export_geocode_cache(conn)
+                self.assertIn("mytesttown", exported)
+
+                # Seed into fresh DB
+                dbp2 = Path(td) / "rt2.db"
+                init_db(dbp2)
+                conn2 = get_connection(dbp2)
+                try:
+                    n = import_geocode_cache(conn2, exported)
+                    self.assertEqual(n, 1)
+                    self.assertIn("mytesttown", export_geocode_cache(conn2))
+                finally:
+                    conn2.close()
+
+                # Expired pruning test
+                upsert_event(
+                    conn,
+                    {
+                        "external_key": "test:old",
+                        "fingerprint": "old|city",
+                        "source": "devpost",
+                        "title": "Old Hack",
+                        "category": "hackathon",
+                        "mode": "offline",
+                        "summary": "Expired event for prune test.",
+                        "url": "https://example.com/old",
+                        "start_date": "2025-01-01",
+                        "end_date": "2025-01-02",
+                    },
+                )
+                conn.commit()
+                pruned = prune_expired_events(conn, "2026-12-01")
+                self.assertEqual(pruned, 1)
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

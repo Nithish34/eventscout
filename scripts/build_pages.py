@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build a self-contained static Cloudflare Pages bundle for EventScout.
+"""Build a self-contained static Cloudflare Workers/Pages bundle for EventScout.
 
 Usage:
-  python3 scripts/build_pages.py            # Export current SQLite DB to static/data/ & dist/
+  python3 scripts/build_pages.py            # Export current SQLite DB (or reuse committed snapshot) to dist/
   python3 scripts/build_pages.py --collect  # Run live 5-source collection first, then export
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -19,17 +20,51 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from backend.collector import run_collection  # noqa: E402
-from backend.db import get_connection, init_db, row_to_event_dict  # noqa: E402
+from backend.db import (  # noqa: E402
+    export_geocode_cache,
+    get_connection,
+    import_geocode_cache,
+    init_db,
+    row_to_event_dict,
+)
 from backend.geo import COUNTRY_CENTROIDS, KNOWN_PLACES, PRESET_CITIES  # noqa: E402
 
 STATIC_DIR = ROOT / "static"
 STATIC_DATA_DIR = STATIC_DIR / "data"
+DATA_DIR = ROOT / "data"
+GEOCACHE_FILE = DATA_DIR / "geocode_cache.json"
 DIST_DIR = ROOT / "dist"
 
 
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
+def _seed_geocode_cache() -> None:
+    if not GEOCACHE_FILE.exists():
+        return
+    try:
+        cached = json.loads(GEOCACHE_FILE.read_text(encoding="utf-8"))
+        conn = get_connection()
+        try:
+            imported = import_geocode_cache(conn, cached)
+            if imported:
+                print(f"Seeded {imported} cached geocode entries from {GEOCACHE_FILE.name}")
+        finally:
+            conn.close()
+    except Exception as exc:
+        print(f"Warning: could not seed geocode cache: {exc}", file=sys.stderr)
+
+
+def _persist_geocode_cache() -> None:
+    conn = get_connection()
+    try:
+        data = export_geocode_cache(conn)
+    finally:
+        conn.close()
+    if data:
+        _write_json(GEOCACHE_FILE, data)
 
 
 def export_static_data() -> dict[str, int]:
@@ -50,7 +85,7 @@ def export_static_data() -> dict[str, int]:
     finally:
         conn.close()
 
-    events = [row_to_event_dict(r) for r in rows]
+    full_events = [row_to_event_dict(r) for r in rows]
     recent_runs = []
     for r in runs_rows:
         try:
@@ -81,7 +116,7 @@ def export_static_data() -> dict[str, int]:
         "generated_at": generated_at,
         "next_run_at": None,
         "repo_actions_url": "https://github.com/Nithish34/eventscout/actions/workflows/collect-events.yml",
-        "total_events": len(events),
+        "total_events": len(full_events),
         "geocoded_in_person_events": int(geocoded_count),
         "counts_by_category": {r["category"]: int(r["cnt"]) for r in cat_rows},
         "counts_by_source": {r["source"]: int(r["cnt"]) for r in src_rows},
@@ -95,23 +130,37 @@ def export_static_data() -> dict[str, int]:
         "countries": {k: [v[0], v[1]] for k, v in COUNTRY_CENTROIDS.items()},
     }
 
-    if events:
-        # Write fresh snapshot from SQLite DB under static/data/
+    if full_events:
+        # Split heavy raw_description (~48% of payload) into lazy-loaded descriptions.json
+        slim_events = []
+        descriptions: dict[str, str] = {}
+        for ev in full_events:
+            raw_desc = (ev.get("raw_description") or "").strip()
+            if raw_desc:
+                descriptions[str(ev["id"])] = raw_desc
+            slim = {k: v for k, v in ev.items() if k != "raw_description"}
+            slim_events.append(slim)
+
         STATIC_DATA_DIR.mkdir(parents=True, exist_ok=True)
-        _write_json(STATIC_DATA_DIR / "events.json", {"generated_at": generated_at, "events": events})
+        _write_json(STATIC_DATA_DIR / "events.json", {"generated_at": generated_at, "events": slim_events})
+        _write_json(STATIC_DATA_DIR / "descriptions.json", {"generated_at": generated_at, "descriptions": descriptions})
         _write_json(STATIC_DATA_DIR / "status.json", status_payload)
         _write_json(STATIC_DATA_DIR / "cities.json", cities_payload)
-        exported_events = len(events)
+        exported_events = len(slim_events)
     else:
-        # On fresh Cloudflare Pages Git builds (no local SQLite DB), reuse committed snapshot
+        # On fresh Cloudflare Git builds (no local SQLite DB), reuse committed snapshot
         if not (STATIC_DATA_DIR / "events.json").exists():
-            raise RuntimeError("No events in SQLite DB and no static/data/events.json snapshot found. Run with --collect first.")
+            raise RuntimeError(
+                "No events in SQLite DB and no static/data/events.json snapshot found. Run with --collect first."
+            )
         snapshot = json.loads((STATIC_DATA_DIR / "events.json").read_text(encoding="utf-8"))
         exported_events = len(snapshot.get("events") or [])
         if not (STATIC_DATA_DIR / "cities.json").exists():
             _write_json(STATIC_DATA_DIR / "cities.json", cities_payload)
+        if not (STATIC_DATA_DIR / "descriptions.json").exists():
+            _write_json(STATIC_DATA_DIR / "descriptions.json", {"generated_at": generated_at, "descriptions": {}})
 
-    # Assemble clean Cloudflare Pages output in dist/
+    # Assemble clean Cloudflare Workers Static Assets / Pages output in dist/
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
     (DIST_DIR / "static" / "data").mkdir(parents=True, exist_ok=True)
@@ -119,16 +168,29 @@ def export_static_data() -> dict[str, int]:
     shutil.copy2(STATIC_DIR / "index.html", DIST_DIR / "index.html")
     shutil.copy2(STATIC_DIR / "styles.css", DIST_DIR / "static" / "styles.css")
     shutil.copy2(STATIC_DIR / "app.js", DIST_DIR / "static" / "app.js")
-    shutil.copy2(STATIC_DATA_DIR / "events.json", DIST_DIR / "static" / "data" / "events.json")
-    shutil.copy2(STATIC_DATA_DIR / "status.json", DIST_DIR / "static" / "data" / "status.json")
-    shutil.copy2(STATIC_DATA_DIR / "cities.json", DIST_DIR / "static" / "data" / "cities.json")
+    for name in ("events.json", "descriptions.json", "status.json", "cities.json"):
+        src = STATIC_DATA_DIR / name
+        if src.exists():
+            shutil.copy2(src, DIST_DIR / "static" / "data" / name)
 
-    # Cloudflare Pages headers for caching and security
+    # PWA assets at root scope so service worker covers the full origin
+    for root_asset in ("manifest.json", "sw.js"):
+        src = STATIC_DIR / root_asset
+        if src.exists():
+            shutil.copy2(src, DIST_DIR / root_asset)
+
+    # Security & optimal cache headers
     (DIST_DIR / "_headers").write_text(
         """/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
+
+/sw.js
+  Cache-Control: no-cache, must-revalidate
+
+/manifest.json
+  Cache-Control: public, max-age=3600
 
 /static/data/*.json
   Cache-Control: public, max-age=300, must-revalidate
@@ -142,24 +204,50 @@ def export_static_data() -> dict[str, int]:
         encoding="utf-8",
     )
 
-    return {"events": exported_events, "geocoded": int(geocoded_count), "runs": len(recent_runs)}
+    events_bytes = (DIST_DIR / "static" / "data" / "events.json").stat().st_size
+    desc_bytes = (DIST_DIR / "static" / "data" / "descriptions.json").stat().st_size
+    return {
+        "events": exported_events,
+        "geocoded": int(geocoded_count),
+        "runs": len(recent_runs),
+        "events_json_bytes": events_bytes,
+        "descriptions_json_bytes": desc_bytes,
+    }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Cloudflare Pages static bundle for EventScout.")
+    parser = argparse.ArgumentParser(description="Build Cloudflare static bundle for EventScout.")
     parser.add_argument("--collect", action="store_true", help="Run live 5-source collection before exporting.")
     args = parser.parse_args()
 
     init_db()
     if args.collect:
+        _seed_geocode_cache()
         print("Running autonomous 5-source collection...")
         report = run_collection(trigger="github_actions")
+        _persist_geocode_cache()
         print(json.dumps(report, indent=2))
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            lines = [
+                "### EventScout Collection Summary",
+                f"- **Status:** `{report.get('status')}` | **Active events:** `{report.get('total_active')}` | **Duration:** `{(report.get('duration_ms', 0) / 1000):.1f}s`",
+                "",
+                "| Source | Status | Fetched | Added | Updated | Error |",
+                "| --- | --- | ---: | ---: | ---: | --- |",
+            ]
+            for sname, info in (report.get("sources") or {}).items():
+                lines.append(
+                    f"| {sname} | `{info.get('status')}` | {info.get('fetched', 0)} | {info.get('added', 0)} | {info.get('updated', 0)} | {info.get('error') or '—'} |"
+                )
+            with open(summary_path, "a", encoding="utf-8") as sf:
+                sf.write("\n".join(lines) + "\n")
         if report.get("status") == "error":
-            print("Warning: all live collectors failed; keeping existing DB if populated.", file=sys.stderr)
+            print("Error: all live collectors failed.", file=sys.stderr)
+            sys.exit(1)
 
     stats = export_static_data()
-    print(f"Built Cloudflare Pages bundle in {DIST_DIR}: {stats}")
+    print(f"Built Cloudflare bundle in {DIST_DIR}: {stats}")
 
 
 if __name__ == "__main__":

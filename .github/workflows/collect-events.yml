@@ -21,6 +21,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore geocode cache
+        uses: actions/cache@v4
+        with:
+          path: data/geocode_cache.json
+          key: eventscout-geocache-${{ github.run_id }}
+          restore-keys: |
+            eventscout-geocache-
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
       - name: Collect live events and rebuild static data
         run: python3 scripts/build_pages.py --collect
 

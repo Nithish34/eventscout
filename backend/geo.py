@@ -262,6 +262,23 @@ KNOWN_PLACES: dict[str, tuple[float, float, str]] = {
     "newcastle upon tyne": (54.9783, -1.6178, "Newcastle, United Kingdom"),
     "harbin": (45.8038, 126.5350, "Harbin, China"),
     "macau": (22.1987, 113.5439, "Macau, China"),
+    "haikou": (20.0440, 110.1999, "Haikou, China"),
+    "xian": (34.3416, 108.9398, "Xi'an, China"),
+    "charlottesville": (38.0293, -78.4767, "Charlottesville, VA, USA"),
+    "drexel university": (39.9566, -75.1899, "Philadelphia, PA, USA"),
+    "philadelphia": (39.9526, -75.1652, "Philadelphia, PA, USA"),
+    "wpi": (42.2746, -71.8063, "Worcester, MA, USA"),
+    "worcester": (42.2626, -71.8023, "Worcester, MA, USA"),
+    "uc san diego": (32.8801, -117.2340, "San Diego, CA, USA"),
+    "jacobs hall": (32.8816, -117.2355, "San Diego, CA, USA"),
+    "saylani": (24.8607, 67.0011, "Karachi, Pakistan"),
+    "karachi": (24.8607, 67.0011, "Karachi, Pakistan"),
+    "new jersey": (40.2683, -74.7779, "Ewing, NJ, USA"),
+    "south plainfield": (40.5793, -74.4115, "South Plainfield, NJ, USA"),
+    "pennovation": (39.9416, -75.1996, "Philadelphia, PA, USA"),
+    "sheridan college": (43.5912, -79.6470, "Mississauga, Canada"),
+    "mississauga": (43.5890, -79.6441, "Mississauga, Canada"),
+    "georgetown": (38.9076, -77.0723, "Washington, DC, USA"),
     "nadi": (-17.7765, 177.4356, "Nadi, Fiji"),
     "colombo": (6.9271, 79.8612, "Colombo, Sri Lanka"),
 }
@@ -342,6 +359,7 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 def normalize_place(text: str) -> str:
     s = (text or "").lower()
     s = s.replace("u.s.a.", "usa").replace("u.s.", "usa").replace("u.k.", "uk")
+    s = s.replace("'", "").replace("’", "")
     cleaned = re.sub(r"[\(\)\[\],\-/\.]+", " ", s)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned

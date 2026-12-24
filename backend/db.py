@@ -68,6 +68,7 @@ def init_db(db_path: Path | None = None) -> None:
                 is_paid INTEGER,
                 registrations_count INTEGER,
                 themes_json TEXT NOT NULL DEFAULT '[]',
+                eligibility_json TEXT NOT NULL DEFAULT '[]',
                 url TEXT NOT NULL,
                 image_url TEXT NOT NULL DEFAULT '',
                 collected_at TEXT NOT NULL,
@@ -106,6 +107,10 @@ def init_db(db_path: Path | None = None) -> None:
             );
             """
         )
+        # Safe additive migration for pre-existing local SQLite databases
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
+        if "eligibility_json" not in cols:
+            conn.execute("ALTER TABLE events ADD COLUMN eligibility_json TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
     finally:
         conn.close()
@@ -116,6 +121,7 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
     now = utc_now_iso()
     highlights_json = json.dumps(event.get("highlights") or [], ensure_ascii=False)
     themes_json = json.dumps(event.get("themes") or [], ensure_ascii=False)
+    eligibility_json = json.dumps(event.get("eligibility") or [], ensure_ascii=False)
 
     existing = conn.execute(
         "SELECT id, collected_at, summary, raw_description, latitude, longitude, geo_precision "
@@ -173,14 +179,14 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                 city, state, country, location_display, latitude, longitude,
                 geo_precision, start_date, end_date, deadline_date, date_display,
                 prize_text, team_size, is_paid, registrations_count, themes_json,
-                url, image_url, collected_at, updated_at, is_active
+                eligibility_json, url, image_url, collected_at, updated_at, is_active
             ) VALUES (
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, 1
+                ?, ?, ?, ?, ?, 1
             )
             """,
             (
@@ -211,6 +217,7 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                 None if event.get("is_paid") is None else int(bool(event["is_paid"])),
                 event.get("registrations_count"),
                 themes_json,
+                eligibility_json,
                 event["url"],
                 event.get("image_url") or "",
                 now,
@@ -259,6 +266,7 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
             is_paid = ?,
             registrations_count = ?,
             themes_json = ?,
+            eligibility_json = ?,
             url = ?,
             image_url = CASE WHEN ? != '' THEN ? ELSE image_url END,
             updated_at = ?,
@@ -290,6 +298,7 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
             None if event.get("is_paid") is None else int(bool(event["is_paid"])),
             event.get("registrations_count"),
             themes_json,
+            eligibility_json,
             event["url"],
             event.get("image_url") or "",
             event.get("image_url") or "",
@@ -310,6 +319,10 @@ def row_to_event_dict(row: sqlite3.Row) -> dict[str, Any]:
         themes = json.loads(row["themes_json"] or "[]")
     except Exception:
         themes = []
+    try:
+        eligibility = json.loads(row["eligibility_json"] or "[]") if "eligibility_json" in row.keys() else []
+    except Exception:
+        eligibility = []
 
     return {
         "id": row["id"],
@@ -339,6 +352,7 @@ def row_to_event_dict(row: sqlite3.Row) -> dict[str, Any]:
         "is_paid": None if row["is_paid"] is None else bool(row["is_paid"]),
         "registrations_count": row["registrations_count"],
         "themes": themes,
+        "eligibility": eligibility,
         "url": row["url"],
         "image_url": row["image_url"],
         "collected_at": row["collected_at"],
@@ -434,3 +448,62 @@ def set_cached_geocode(
         (query_key, display_name, latitude, longitude, precision, utc_now_iso()),
     )
     conn.commit()
+
+
+def prune_expired_events(conn: sqlite3.Connection, cutoff_iso: str) -> int:
+    """Deactivate events whose latest known date is strictly before cutoff_iso (YYYY-MM-DD)."""
+    rows = conn.execute(
+        "SELECT id, start_date, end_date, deadline_date FROM events WHERE is_active = 1"
+    ).fetchall()
+    expired_ids: list[int] = []
+    for r in rows:
+        known = [str(d)[:10] for d in (r["end_date"], r["start_date"], r["deadline_date"]) if d]
+        if known and max(known) < cutoff_iso:
+            expired_ids.append(int(r["id"]))
+    if expired_ids:
+        conn.executemany("UPDATE events SET is_active = 0 WHERE id = ?", [(i,) for i in expired_ids])
+        conn.commit()
+    return len(expired_ids)
+
+
+def export_geocode_cache(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Export all cached geocode entries to a portable JSON-serializable dict."""
+    rows = conn.execute(
+        "SELECT query_key, display_name, latitude, longitude, precision FROM geocode_cache ORDER BY query_key ASC"
+    ).fetchall()
+    return {
+        r["query_key"]: {
+            "display_name": r["display_name"],
+            "latitude": r["latitude"],
+            "longitude": r["longitude"],
+            "precision": r["precision"],
+        }
+        for r in rows
+    }
+
+
+def import_geocode_cache(conn: sqlite3.Connection, data: dict[str, dict[str, Any]]) -> int:
+    """Seed SQLite geocode_cache from a portable JSON dict. Returns count imported."""
+    now = utc_now_iso()
+    count = 0
+    for key, val in (data or {}).items():
+        if not isinstance(val, dict) or "display_name" not in val:
+            continue
+        conn.execute(
+            """
+            INSERT INTO geocode_cache (query_key, display_name, latitude, longitude, precision, cached_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(query_key) DO NOTHING
+            """,
+            (
+                str(key),
+                str(val["display_name"]),
+                val.get("latitude"),
+                val.get("longitude"),
+                str(val.get("precision") or "none"),
+                now,
+            ),
+        )
+        count += 1
+    conn.commit()
+    return count

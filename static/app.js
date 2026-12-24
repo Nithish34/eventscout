@@ -51,9 +51,15 @@
     category: "all",
     mode: "all",
     source: "all",
+    fee: "all",
+    team: "all",
+    closingSoon: false,
     sort: "nearest",
     radius: "",
     q: "",
+    view: "list", // "list" | "map"
+    visibleLocal: 24,
+    visibleOnline: 12,
     savedOnly: false,
     savedIds: loadSavedIds(),
     events: [],
@@ -66,13 +72,17 @@
     mapMarkersLayer: null,
     mapRouteLine: null,
     markerByEventId: new Map(),
+    fullMap: null,
+    fullClusterLayer: null,
     pollTimer: null,
     gpsBannerDismissed: false,
     dataMode: "auto", // "api" | "static"
     staticEventsCache: null,
+    staticDescriptionsCache: null,
     staticStatusCache: null,
     knownPlaces: {},
     countryCentroids: {},
+    pendingDeepLinkEventId: null,
   };
 
   // --- Helpers ---
@@ -503,6 +513,126 @@
   }
 
   // --- Client-Side Query Engine (used on Cloudflare Pages / static mode) ---
+  function todayUtcDate() {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  }
+
+  function todayUtcIso() {
+    return todayUtcDate().toISOString().slice(0, 10);
+  }
+
+  function isExpiredEvent(ev) {
+    const dates = [ev.end_date, ev.start_date, ev.deadline_date]
+      .filter(Boolean)
+      .map((d) => String(d).slice(0, 10));
+    if (!dates.length) return false;
+    dates.sort();
+    return dates[dates.length - 1] < todayUtcIso();
+  }
+
+  function isSoloEvent(ev) {
+    const ts = String(ev.team_size || "").toLowerCase();
+    return ts.includes("individual") || ts.trim() === "1" || ts.startsWith("1–") || ts.startsWith("1-");
+  }
+
+  function getUrgencyBadge(ev) {
+    const raw = ev.deadline_date || ev.start_date || ev.end_date;
+    if (!raw) return null;
+    const match = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return null;
+    const target = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    const days = Math.round((target - todayUtcDate()) / 86400000);
+    if (days < 0 || days > 7) return null;
+    if (days === 0) return { label: "Today", urgent: true };
+    if (days === 1) return { label: "1d left", urgent: true };
+    if (days <= 3) return { label: `${days}d left`, urgent: true };
+    return { label: `${days}d left`, urgent: false };
+  }
+
+  function isClosingSoonEvent(ev) {
+    return Boolean(getUrgencyBadge(ev));
+  }
+
+  function syncUrlFromState() {
+    try {
+      const p = new URLSearchParams();
+      if (state.category !== "all") p.set("cat", state.category);
+      if (state.mode !== "all") p.set("mode", state.mode);
+      if (state.source !== "all") p.set("src", state.source);
+      if (state.fee !== "all") p.set("fee", state.fee);
+      if (state.team !== "all") p.set("team", state.team);
+      if (state.closingSoon) p.set("soon", "1");
+      if (state.sort !== "nearest") p.set("sort", state.sort);
+      if (state.radius) p.set("r", state.radius);
+      if (state.q.trim()) p.set("q", state.q.trim());
+      if (state.view === "map") p.set("view", "map");
+      if (state.location.kind !== "default") {
+        p.set("city", state.location.label);
+        p.set("lat", String(Number(state.location.lat.toFixed(4))));
+        p.set("lng", String(Number(state.location.lng.toFixed(4))));
+      }
+      if (state.activeDetailEvent && !$("detail-drawer").hidden) {
+        p.set("event", String(state.activeDetailEvent.id));
+      }
+      const qs = p.toString();
+      const target = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+      window.history.replaceState(null, "", target);
+    } catch (_) {}
+  }
+
+  function hydrateStateFromUrl() {
+    const p = new URLSearchParams(window.location.search);
+    if (![...p.keys()].length) return false;
+
+    let hasUrlLoc = false;
+    if (p.get("cat") && CATEGORY_LABELS[p.get("cat")]) state.category = p.get("cat");
+    if (["all", "offline", "hybrid", "online"].includes(p.get("mode"))) state.mode = p.get("mode");
+    if (["all", "unstop", "devfolio", "devpost", "wikicfp", "confs_tech"].includes(p.get("src"))) {
+      state.source = p.get("src");
+    }
+    if (["all", "free", "paid"].includes(p.get("fee"))) state.fee = p.get("fee");
+    if (["all", "solo", "team"].includes(p.get("team"))) state.team = p.get("team");
+    if (p.get("soon") === "1") state.closingSoon = true;
+    if (["nearest", "soonest", "popular", "newest"].includes(p.get("sort"))) state.sort = p.get("sort");
+    if (p.get("r") && !Number.isNaN(Number(p.get("r")))) state.radius = p.get("r");
+    if (p.get("q")) state.q = p.get("q");
+    if (p.get("view") === "map") state.view = "map";
+
+    const lat = Number(p.get("lat"));
+    const lng = Number(p.get("lng"));
+    if (p.has("lat") && p.has("lng") && !Number.isNaN(lat) && !Number.isNaN(lng)) {
+      state.location = {
+        lat,
+        lng,
+        label: p.get("city") || `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`,
+        kind: "manual",
+      };
+      hasUrlLoc = true;
+    }
+    if (p.get("event") && !Number.isNaN(Number(p.get("event")))) {
+      state.pendingDeepLinkEventId = Number(p.get("event"));
+    }
+
+    // Reflect hydrated state in controls
+    $("search-input").value = state.q;
+    $("search-clear-btn").hidden = !state.q;
+    $("mode-select").value = state.mode;
+    $("radius-select").value = state.radius;
+    $("sort-select").value = state.sort;
+    $("source-select").value = state.source;
+    $("fee-select").value = state.fee;
+    $("team-select").value = state.team;
+    $("closing-soon-btn").classList.toggle("active", state.closingSoon);
+    $("closing-soon-btn").setAttribute("aria-pressed", String(state.closingSoon));
+    document.querySelectorAll(".cat-tab").forEach((t) => {
+      const active = t.dataset.category === state.category;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", String(active));
+    });
+    return hasUrlLoc;
+  }
+
   function soonestKey(ev) {
     const d = ev.deadline_date || ev.start_date || ev.end_date;
     return d ? [0, String(d).slice(0, 10)] : [1, "9999-99-99"];
@@ -519,11 +649,13 @@
     const uLat = state.location.lat;
     const uLng = state.location.lng;
 
-    const allEvents = rawEvents.map((ev) => {
-      const hasCoords = ev.latitude != null && ev.longitude != null && ev.mode !== "online";
-      const dist = hasCoords ? Math.round(approxKm(uLat, uLng, Number(ev.latitude), Number(ev.longitude)) * 10) / 10 : null;
-      return { ...ev, distance_km: dist };
-    });
+    const allEvents = rawEvents
+      .filter((ev) => !isExpiredEvent(ev))
+      .map((ev) => {
+        const hasCoords = ev.latitude != null && ev.longitude != null && ev.mode !== "online";
+        const dist = hasCoords ? Math.round(approxKm(uLat, uLng, Number(ev.latitude), Number(ev.longitude)) * 10) / 10 : null;
+        return { ...ev, distance_km: dist };
+      });
 
     const countsByCategory = { all: allEvents.length };
     allEvents.forEach((ev) => {
@@ -547,6 +679,11 @@
       if (state.category !== "all" && ev.category !== state.category) return false;
       if (state.mode !== "all" && ev.mode !== state.mode) return false;
       if (state.source !== "all" && ev.source !== state.source) return false;
+      if (state.fee === "free" && ev.is_paid !== false) return false;
+      if (state.fee === "paid" && ev.is_paid !== true) return false;
+      if (state.team === "solo" && !isSoloEvent(ev)) return false;
+      if (state.team === "team" && (!ev.team_size || isSoloEvent(ev))) return false;
+      if (state.closingSoon && !isClosingSoonEvent(ev)) return false;
       if (maxDist != null && ev.mode !== "online") {
         if (ev.distance_km == null || ev.distance_km > maxDist) return false;
       }
@@ -561,6 +698,7 @@
           ev.venue,
           ev.category,
           (ev.themes || []).join(" "),
+          (ev.eligibility || []).join(" "),
         ]
           .filter(Boolean)
           .join(" ")
@@ -615,6 +753,142 @@
     return state.staticEventsCache;
   }
 
+  async function ensureStaticDescriptions() {
+    if (state.staticDescriptionsCache) return state.staticDescriptionsCache;
+    try {
+      const res = await fetch("/static/data/descriptions.json");
+      if (!res.ok) return {};
+      const payload = await res.json();
+      state.staticDescriptionsCache = payload.descriptions || {};
+      return state.staticDescriptionsCache;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  // --- Full-Screen Clustered Map ---
+  function initFullMapIfReady() {
+    if (state.fullMap) return true;
+    const el = $("full-map");
+    if (!el || typeof window.L === "undefined") return false;
+    try {
+      const map = L.map(el, {
+        zoomControl: true,
+        scrollWheelZoom: true,
+        attributionControl: false,
+      }).setView([state.location.lat, state.location.lng], 5);
+
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 16, attribution: "Tiles &copy; Esri" }
+      ).addTo(map);
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 16, pane: "overlayPane" }
+      ).addTo(map);
+
+      const clusterLayer =
+        typeof L.markerClusterGroup === "function"
+          ? L.markerClusterGroup({ maxClusterRadius: 46, showCoverageOnHover: false })
+          : L.layerGroup();
+      clusterLayer.addTo(map);
+
+      state.fullMap = map;
+      state.fullClusterLayer = clusterLayer;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateFullMap(fitBoundsFlag = false) {
+    if (state.view !== "map") return;
+    if (!initFullMapIfReady()) return;
+    const map = state.fullMap;
+    const layer = state.fullClusterLayer;
+    layer.clearLayers();
+
+    const uLat = state.location.lat;
+    const uLng = state.location.lng;
+
+    let visibleList = state.events;
+    if (state.savedOnly) {
+      visibleList = visibleList.filter((e) => state.savedIds.has(e.id));
+    }
+    const geoEvents = visibleList.filter(
+      (e) => e.latitude != null && e.longitude != null && e.mode !== "online"
+    );
+
+    const bounds = L.latLngBounds([[uLat, uLng]]);
+    const userIcon = L.divIcon({
+      className: "",
+      html: `<div class="user-marker-dot" title="Your location"></div>`,
+      iconSize: [14, 14],
+      iconAnchor: [7, 7],
+    });
+    L.marker([uLat, uLng], { icon: userIcon, zIndexOffset: 1000 })
+      .bindPopup(`<strong>Your location</strong><br/>${escapeHtml(state.location.label)}`)
+      .addTo(layer);
+
+    geoEvents.forEach((ev) => {
+      const isNearest = state.nearestEvent && ev.id === state.nearestEvent.id;
+      const color = CATEGORY_COLORS[ev.category] || "#0d5c54";
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="event-marker-dot ${isNearest ? "nearest" : ""}" style="background:${
+          isNearest ? "#b34919" : color
+        }"></div>`,
+        iconSize: isNearest ? [18, 18] : [13, 13],
+        iconAnchor: isNearest ? [9, 9] : [6.5, 6.5],
+      });
+      const marker = L.marker([ev.latitude, ev.longitude], { icon });
+      const urgency = getUrgencyBadge(ev);
+      const popupHtml = `
+        <div class="popup-cat">${escapeHtml(CATEGORY_LABELS[ev.category] || ev.category)}${
+        urgency ? ` · ${escapeHtml(urgency.label)}` : ""
+      }</div>
+        <div class="popup-title">${escapeHtml(ev.title)}</div>
+        <div class="popup-meta">${escapeHtml(formatDistance(ev.distance_km, ev.geo_precision))} · ${escapeHtml(
+        ev.city || ev.location_display
+      )}</div>
+        <div class="popup-summary">${escapeHtml(ev.summary.slice(0, 145))}${
+        ev.summary.length > 145 ? "…" : ""
+      }</div>
+        <button type="button" class="popup-btn" data-open-id="${ev.id}">Read full brief</button>
+      `;
+      marker.bindPopup(popupHtml, { maxWidth: 270 });
+      marker.on("popupopen", (pe) => {
+        const btn = pe.popup.getElement()?.querySelector("[data-open-id]");
+        if (btn) btn.addEventListener("click", () => openEventDetail(Number(btn.dataset.openId)));
+      });
+      layer.addLayer(marker);
+      bounds.extend([ev.latitude, ev.longitude]);
+    });
+
+    $("full-map-status").textContent = `Showing ${geoEvents.length} mapped in-person & hybrid events near ${state.location.label}`;
+    setTimeout(() => {
+      map.invalidateSize();
+      if (fitBoundsFlag && geoEvents.length) {
+        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 11 });
+      }
+    }, 80);
+  }
+
+  function applyViewMode(mode, shouldFit = false) {
+    state.view = mode === "map" ? "map" : "list";
+    const isMap = state.view === "map";
+    $("view-list-btn").classList.toggle("active", !isMap);
+    $("view-list-btn").setAttribute("aria-pressed", String(!isMap));
+    $("view-map-btn").classList.toggle("active", isMap);
+    $("view-map-btn").setAttribute("aria-pressed", String(isMap));
+    $("full-map-section").hidden = !isMap;
+    $("events-container").hidden = isMap;
+    if (isMap) {
+      updateFullMap(shouldFit || !state.fullMap);
+    }
+    syncUrlFromState();
+  }
+
   // --- Data Fetching ---
   async function fetchEvents() {
     const gridLocal = $("events-grid-local");
@@ -633,6 +907,9 @@
           category: state.category,
           mode: state.mode,
           source: state.source,
+          fee: state.fee,
+          team: state.team,
+          closing_soon: state.closingSoon ? "true" : "false",
           sort: state.sort,
           include_online: "true",
           limit: "300",
@@ -656,6 +933,14 @@
       renderNearestHero(data.nearest_is_filtered);
       renderEventsFeed();
       updateMap();
+      updateFullMap(true);
+      syncUrlFromState();
+
+      if (state.pendingDeepLinkEventId != null) {
+        const targetId = state.pendingDeepLinkEventId;
+        state.pendingDeepLinkEventId = null;
+        openEventDetail(targetId);
+      }
     } catch (err) {
       $("results-summary").textContent = "Unable to load events right now. Please try again.";
       gridLocal.innerHTML = "";
@@ -824,12 +1109,18 @@
       facts.push(`<span class="card-fact">${escapeHtml(ev.team_size)}</span>`);
     }
 
+    const urgency = getUrgencyBadge(ev);
+    const urgencyHtml = urgency
+      ? `<span class="urgency-badge ${urgency.urgent ? "urgent" : ""}">${escapeHtml(urgency.label)}</span>`
+      : "";
+
     return `
       <article class="event-card ${isNearest ? "is-nearest" : ""}" data-id="${ev.id}">
         <div class="card-top">
           <div class="card-top-left">
             <span class="cat-badge" data-cat="${escapeHtml(ev.category)}">${escapeHtml(catName)}</span>
             <span class="mode-tag">${escapeHtml(modeName)}</span>
+            ${urgencyHtml}
           </div>
           <span class="card-distance ${ev.mode === "online" ? "online" : ""}" title="${
             ev.geo_precision === "country" ? "Approximate country-level distance" : "Distance from your current location"
@@ -878,11 +1169,18 @@
     const divider = $("online-divider");
     const empty = $("empty-state");
     const resetBtn = $("reset-filters-btn");
+    const lmLocalWrap = $("load-more-local-wrap");
+    const lmLocalBtn = $("load-more-local-btn");
+    const lmOnlineWrap = $("load-more-online-wrap");
+    const lmOnlineBtn = $("load-more-online-btn");
 
     const hasFilters =
       state.category !== "all" ||
       state.mode !== "all" ||
       state.source !== "all" ||
+      state.fee !== "all" ||
+      state.team !== "all" ||
+      state.closingSoon ||
       state.radius !== "" ||
       state.q.trim() !== "" ||
       state.savedOnly;
@@ -897,6 +1195,8 @@
       localGrid.innerHTML = "";
       onlineGrid.innerHTML = "";
       divider.hidden = true;
+      lmLocalWrap.hidden = true;
+      lmOnlineWrap.hidden = true;
       empty.hidden = false;
       $("empty-state-text").textContent = state.savedOnly
         ? "Bookmark any event card to keep track of it here."
@@ -915,21 +1215,37 @@
     if (shouldSplitOnline) {
       const localEvents = visible.filter((e) => e.mode !== "online");
       const onlineEvents = visible.filter((e) => e.mode === "online");
-      localGrid.innerHTML = localEvents.map(renderEventCard).join("");
+      const localSlice = localEvents.slice(0, state.visibleLocal);
+      const onlineSlice = onlineEvents.slice(0, state.visibleOnline);
+
+      localGrid.innerHTML = localSlice.map(renderEventCard).join("");
+      const localRem = localEvents.length - localSlice.length;
+      lmLocalWrap.hidden = localRem <= 0;
+      if (localRem > 0) lmLocalBtn.textContent = `Show more events (${localRem} remaining)`;
+
       if (onlineEvents.length > 0 && localEvents.length > 0) {
         divider.hidden = false;
         $("online-divider-label").textContent = `Online & Global Events (${onlineEvents.length}) — open from anywhere`;
-        onlineGrid.innerHTML = onlineEvents.map(renderEventCard).join("");
+        onlineGrid.innerHTML = onlineSlice.map(renderEventCard).join("");
       } else {
         divider.hidden = true;
-        onlineGrid.innerHTML = onlineEvents.map(renderEventCard).join("");
+        onlineGrid.innerHTML = onlineSlice.map(renderEventCard).join("");
       }
+      const onlineRem = onlineEvents.length - onlineSlice.length;
+      lmOnlineWrap.hidden = onlineRem <= 0;
+      if (onlineRem > 0) lmOnlineBtn.textContent = `Show more online events (${onlineRem} remaining)`;
+
       const distNote = state.radius ? ` within ${state.radius} km` : "";
       $("results-summary").textContent = `Showing ${localEvents.length} in-person/hybrid${distNote} and ${onlineEvents.length} online events, sorted nearest to ${state.location.label}.`;
     } else {
       divider.hidden = true;
-      localGrid.innerHTML = visible.map(renderEventCard).join("");
+      const flatSlice = visible.slice(0, state.visibleLocal);
+      localGrid.innerHTML = flatSlice.map(renderEventCard).join("");
       onlineGrid.innerHTML = "";
+      lmOnlineWrap.hidden = true;
+      const rem = visible.length - flatSlice.length;
+      lmLocalWrap.hidden = rem <= 0;
+      if (rem > 0) lmLocalBtn.textContent = `Show more events (${rem} remaining)`;
       $("results-summary").textContent = `Showing ${visible.length} ${
         visible.length === 1 ? "event" : "events"
       }${state.savedOnly ? " saved" : ""}.`;
@@ -971,6 +1287,10 @@
         );
         if (res.ok) ev = await res.json();
       } catch (_) {}
+    } else if (ev && !ev.raw_description) {
+      const descMap = await ensureStaticDescriptions();
+      const loaded = descMap[String(ev.id)];
+      if (loaded) ev = { ...ev, raw_description: loaded };
     }
     if (!ev) return;
 
@@ -1039,6 +1359,7 @@
 
     $("detail-backdrop").hidden = false;
     $("detail-drawer").hidden = false;
+    syncUrlFromState();
   }
 
   function downloadIcs(ev) {
@@ -1105,6 +1426,12 @@
       : isStaticMode
       ? "Reload Latest Snapshot"
       : "Collect Events Now";
+
+    const actionsLink = $("collector-actions-link");
+    if (actionsLink) {
+      actionsLink.hidden = !isStaticMode;
+      if (status.repo_actions_url) actionsLink.href = status.repo_actions_url;
+    }
 
     const latestSources = status.last_run?.sources || {};
     const sourceKeys = ["unstop", "devfolio", "devpost", "wikicfp", "confs_tech"];
@@ -1203,16 +1530,26 @@
     $("detail-drawer").hidden = true;
     $("collector-backdrop").hidden = true;
     $("collector-drawer").hidden = true;
+    syncUrlFromState();
+  }
+
+  function resetPagination() {
+    state.visibleLocal = 24;
+    state.visibleOnline = 12;
   }
 
   function resetFilters() {
     state.category = "all";
     state.mode = "all";
     state.source = "all";
+    state.fee = "all";
+    state.team = "all";
+    state.closingSoon = false;
     state.sort = "nearest";
     state.radius = "";
     state.q = "";
     state.savedOnly = false;
+    resetPagination();
 
     $("search-input").value = "";
     $("search-clear-btn").hidden = true;
@@ -1220,6 +1557,10 @@
     $("radius-select").value = "";
     $("sort-select").value = "nearest";
     $("source-select").value = "all";
+    $("fee-select").value = "all";
+    $("team-select").value = "all";
+    $("closing-soon-btn").classList.remove("active");
+    $("closing-soon-btn").setAttribute("aria-pressed", "false");
     $("saved-toggle-btn").classList.remove("active");
     $("saved-toggle-btn").setAttribute("aria-pressed", "false");
 
@@ -1262,7 +1603,7 @@
           }
           data = await res.json();
         } else {
-          const norm = q.toLowerCase().replace(/[(),\-\/\.]+/g, " ").replace(/\s+/g, " ").trim();
+          const norm = q.toLowerCase().replace(/['’]/g, "").replace(/[(),\-\/\.]+/g, " ").replace(/\s+/g, " ").trim();
           const hit = state.knownPlaces[norm];
           if (hit) {
             data = { latitude: hit[0], longitude: hit[1], display_name: hit[2] };
@@ -1334,11 +1675,24 @@
       if (e.key === "Escape") closeModals();
     });
 
-    // Map recenter
+    // Map recenter & full map toggle
     $("map-recenter-btn").addEventListener("click", () => {
       if (state.map) {
         state.map.setView([state.location.lat, state.location.lng], 8, { animate: true });
       }
+    });
+    $("view-list-btn").addEventListener("click", () => applyViewMode("list"));
+    $("view-map-btn").addEventListener("click", () => applyViewMode("map", true));
+    $("full-map-fit-btn").addEventListener("click", () => updateFullMap(true));
+
+    // Pagination buttons
+    $("load-more-local-btn").addEventListener("click", () => {
+      state.visibleLocal += 24;
+      renderEventsFeed();
+    });
+    $("load-more-online-btn").addEventListener("click", () => {
+      state.visibleOnline += 12;
+      renderEventsFeed();
     });
 
     // Search
@@ -1349,6 +1703,7 @@
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         state.q = val;
+        resetPagination();
         fetchEvents();
       }, 220);
     });
@@ -1356,6 +1711,7 @@
       $("search-input").value = "";
       $("search-clear-btn").hidden = true;
       state.q = "";
+      resetPagination();
       fetchEvents();
     });
 
@@ -1363,6 +1719,7 @@
     document.querySelectorAll(".cat-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
         state.category = tab.dataset.category;
+        resetPagination();
         document.querySelectorAll(".cat-tab").forEach((t) => {
           const active = t === tab;
           t.classList.toggle("active", active);
@@ -1375,25 +1732,48 @@
     // Selects & toggles
     $("mode-select").addEventListener("change", (e) => {
       state.mode = e.target.value;
+      resetPagination();
       fetchEvents();
     });
     $("radius-select").addEventListener("change", (e) => {
       state.radius = e.target.value;
+      resetPagination();
       fetchEvents();
     });
     $("sort-select").addEventListener("change", (e) => {
       state.sort = e.target.value;
+      resetPagination();
       fetchEvents();
     });
     $("source-select").addEventListener("change", (e) => {
       state.source = e.target.value;
+      resetPagination();
+      fetchEvents();
+    });
+    $("fee-select").addEventListener("change", (e) => {
+      state.fee = e.target.value;
+      resetPagination();
+      fetchEvents();
+    });
+    $("team-select").addEventListener("change", (e) => {
+      state.team = e.target.value;
+      resetPagination();
+      fetchEvents();
+    });
+    $("closing-soon-btn").addEventListener("click", () => {
+      state.closingSoon = !state.closingSoon;
+      resetPagination();
+      $("closing-soon-btn").classList.toggle("active", state.closingSoon);
+      $("closing-soon-btn").setAttribute("aria-pressed", String(state.closingSoon));
       fetchEvents();
     });
     $("saved-toggle-btn").addEventListener("click", () => {
       state.savedOnly = !state.savedOnly;
+      resetPagination();
       $("saved-toggle-btn").classList.toggle("active", state.savedOnly);
       $("saved-toggle-btn").setAttribute("aria-pressed", String(state.savedOnly));
       renderEventsFeed();
+      updateFullMap(true);
     });
 
     $("reset-filters-btn").addEventListener("click", resetFilters);
@@ -1420,12 +1800,22 @@
     state.dataMode = "static";
   }
 
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    const isSecure = window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    if (!isSecure) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
   // --- Boot ---
   async function init() {
     bindEvents();
+    const hadUrlLocation = hydrateStateFromUrl();
     updateLocationUI();
     await detectDataMode();
+    applyViewMode(state.view, true);
     await Promise.all([loadPresetCities(), fetchEvents(), fetchStatus(false)]);
+    registerServiceWorker();
 
     // If Leaflet finishes loading slightly after DOMContentLoaded, ensure map renders
     if (!state.map && typeof window.L !== "undefined") {
@@ -1437,6 +1827,7 @@
         if (initMapIfReady()) {
           clearInterval(t);
           updateMap();
+          if (state.view === "map") updateFullMap(true);
         } else if (tries > 20) {
           clearInterval(t);
           $("map-fallback").hidden = false;
@@ -1444,8 +1835,8 @@
       }, 250);
     }
 
-    // Attempt automatic browser GPS only on first visit when no manual location is saved
-    if (!loadSavedLocation() && navigator.geolocation) {
+    // Attempt automatic browser GPS only on first visit when no manual/URL location is set
+    if (!hadUrlLocation && !loadSavedLocation() && navigator.geolocation) {
       requestBrowserGps(false);
     }
   }
