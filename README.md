@@ -1,6 +1,6 @@
 # EventScout
 
-**EventScout** is an autonomous web application that continuously collects upcoming **hackathons, paper presentations, conferences, workshops, ideathons, and technical competitions** from five public event sources, highlights the **nearest event to your current location**, and presents a clean, grounded **summary of every event directly on the page**.
+**EventScout** is an autonomous web application that continuously collects upcoming **hackathons, paper presentations, conferences, workshops, ideathons, and technical competitions** from 12 public event sources, highlights the **nearest event to your current location**, and presents a clean, grounded **summary of every event directly on the page**.
 
 - **Live site:** [eventscout.nithishramesh634.workers.dev](https://eventscout.nithishramesh634.workers.dev)
 - **Auto-refresh:** [GitHub Actions — Autonomous Event Collection](https://github.com/Nithish34/eventscout/actions/workflows/collect-events.yml) (runs every 6 hours)
@@ -8,7 +8,7 @@
 ## Key Features
 
 - **Autonomous Multi-Source Collection** ([`backend/collector.py`](backend/collector.py)):
-  - Polls **Unstop**, **Devfolio**, **Devpost**, **WikiCFP** (up to 32 academic CFP detail pages fetched concurrently for exact deadlines), and **Confs.tech** (up to 6 global + all India events per topic).
+  - Polls **Unstop**, **Devfolio**, **Devpost**, **MLH** (2027 season), **HackerEarth**, **Luma** (India city calendars, tech-filtered with venue coordinates), **Dev.events** (India JSON-LD), **GDG** (Google Developer Groups Bevy API), **CNCF** (Cloud Native Computing Foundation Bevy API), **Codeforces** (upcoming contests), **WikiCFP** (up to 32 academic CFP detail pages fetched concurrently for exact deadlines), and **Confs.tech** (up to 6 global + all India events per topic).
   - Parses both date ranges and single-day Devpost events, prunes expired listings automatically, filters non-technical spam, and deduplicates across sources in SQLite.
 - **Nearest-Event Location Engine** ([`backend/geo.py`](backend/geo.py)):
   - Uses browser GPS, manual city/campus search (160+ built-in Indian & global hubs + cached OpenStreetMap Nominatim lookup), or optional approximate IP lookup.

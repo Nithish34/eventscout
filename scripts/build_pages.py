@@ -3,7 +3,7 @@
 
 Usage:
   python3 scripts/build_pages.py            # Export current SQLite DB (or reuse committed snapshot) to dist/
-  python3 scripts/build_pages.py --collect  # Run live 5-source collection first, then export
+  python3 scripts/build_pages.py --collect  # Run live 12-source collection first, then export
 """
 
 from __future__ import annotations
@@ -217,13 +217,13 @@ def export_static_data() -> dict[str, int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Cloudflare static bundle for EventScout.")
-    parser.add_argument("--collect", action="store_true", help="Run live 5-source collection before exporting.")
+    parser.add_argument("--collect", action="store_true", help="Run live 12-source collection before exporting.")
     args = parser.parse_args()
 
     init_db()
     if args.collect:
         _seed_geocode_cache()
-        print("Running autonomous 5-source collection...")
+        print("Running autonomous 12-source collection...")
         report = run_collection(trigger="github_actions")
         _persist_geocode_cache()
         print(json.dumps(report, indent=2))

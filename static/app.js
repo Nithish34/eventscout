@@ -26,6 +26,13 @@
     unstop: "Unstop",
     devfolio: "Devfolio",
     devpost: "Devpost",
+    mlh: "MLH",
+    hackerearth: "HackerEarth",
+    luma: "Luma",
+    dev_events: "Dev.events",
+    gdg: "GDG",
+    cncf: "CNCF",
+    codeforces: "Codeforces",
     wikicfp: "WikiCFP",
     confs_tech: "Confs.tech",
   };
@@ -588,7 +595,7 @@
     let hasUrlLoc = false;
     if (p.get("cat") && CATEGORY_LABELS[p.get("cat")]) state.category = p.get("cat");
     if (["all", "offline", "hybrid", "online"].includes(p.get("mode"))) state.mode = p.get("mode");
-    if (["all", "unstop", "devfolio", "devpost", "wikicfp", "confs_tech"].includes(p.get("src"))) {
+    if (p.get("src") && (p.get("src") === "all" || SOURCE_LABELS[p.get("src")])) {
       state.source = p.get("src");
     }
     if (["all", "free", "paid"].includes(p.get("fee"))) state.fee = p.get("fee");
@@ -1422,7 +1429,7 @@
     const btn = $("collect-now-btn");
     btn.disabled = Boolean(status.collecting);
     btn.textContent = status.collecting
-      ? "Collecting from 5 sources…"
+      ? "Collecting from 12 sources…"
       : isStaticMode
       ? "Reload Latest Snapshot"
       : "Collect Events Now";
@@ -1434,7 +1441,7 @@
     }
 
     const latestSources = status.last_run?.sources || {};
-    const sourceKeys = ["unstop", "devfolio", "devpost", "wikicfp", "confs_tech"];
+    const sourceKeys = Object.keys(SOURCE_LABELS);
     $("collector-sources-list").innerHTML = sourceKeys
       .map((k) => {
         const info = latestSources[k];

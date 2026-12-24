@@ -306,5 +306,191 @@ class TestV2Upgrades(unittest.TestCase):
                 conn.close()
 
 
+class TestExpandedCollectors(unittest.TestCase):
+    def test_mlh_parser_extracts_events(self):
+        import json
+        from unittest.mock import patch
+        from backend.collector import collect_mlh
+
+        fake_page = {
+            "props": {
+                "upcomingEvents": [
+                    {
+                        "id": "mlh-1",
+                        "slug": "hack-test",
+                        "name": "HackTest 2027",
+                        "startsAt": "2027-02-15T10:00:00Z",
+                        "endsAt": "2027-02-16T18:00:00Z",
+                        "location": "Bengaluru, Karnataka, India",
+                        "formatType": "physical",
+                        "organizationName": "Test Uni",
+                        "websiteUrl": "https://hacktest.example",
+                    }
+                ]
+            }
+        }
+        html = f'<script data-page="app" type="application/json">{json.dumps(fake_page)}</script>'
+        with patch("backend.collector._http_get_text", return_value=html):
+            out = collect_mlh(conn=None, geocode_budget=[0])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["source"], "mlh")
+        self.assertEqual(out[0]["external_key"], "mlh:mlh-1")
+        self.assertEqual(out[0]["mode"], "offline")
+        self.assertEqual(out[0]["url"], "https://hacktest.example")
+        self.assertIsNotNone(out[0]["latitude"])
+
+    def test_luma_filters_non_tech_and_preserves_venue_coords(self):
+        import json
+        from unittest.mock import patch
+        from backend.collector import collect_luma
+
+        fake_next = {
+            "props": {
+                "pageProps": {
+                    "initialData": {
+                        "data": {
+                            "events": [
+                                {
+                                    "api_id": "evt-tech",
+                                    "hosts": [{"name": "BLR AI", "bio_short": "Builders community"}],
+                                    "ticket_info": {"is_free": True},
+                                    "guest_count": 120,
+                                    "event": {
+                                        "name": "AI Agents Build Jam",
+                                        "start_at": "2027-02-20T05:00:00Z",
+                                        "end_at": "2027-02-20T11:00:00Z",
+                                        "location_type": "offline",
+                                        "url": "ai-jam-blr",
+                                        "coordinate": {"latitude": 12.9352, "longitude": 77.6245},
+                                        "geo_address_info": {"city": "Bengaluru", "region": "Karnataka", "country": "India"},
+                                    },
+                                },
+                                {
+                                    "api_id": "evt-noise",
+                                    "hosts": [{"name": "Run Club", "bio_short": "Weekend jogging"}],
+                                    "event": {
+                                        "name": "Sunday Morning Coffee Walk",
+                                        "start_at": "2027-02-21T02:00:00Z",
+                                        "location_type": "offline",
+                                        "url": "coffee-walk",
+                                    },
+                                },
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+        html = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(fake_next)}</script>'
+
+        def fake_get(url, timeout=12.0):
+            return html if url.endswith("/bangalore") else '<script id="__NEXT_DATA__">{}</script>'
+
+        with patch("backend.collector._http_get_text", side_effect=fake_get):
+            out = collect_luma(conn=None, geocode_budget=[0])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["title"], "AI Agents Build Jam")
+        self.assertEqual(out[0]["geo_precision"], "venue")
+        self.assertAlmostEqual(out[0]["latitude"], 12.9352, places=3)
+        self.assertFalse(out[0]["is_paid"])
+
+    def test_dev_events_jsonld_education_event(self):
+        import json
+        from unittest.mock import patch
+        from backend.collector import collect_dev_events
+
+        ld = {
+            "@type": "EducationEvent",
+            "name": "PyConf India 2027",
+            "startDate": "2027-03-01",
+            "endDate": "2027-03-02",
+            "eventAttendanceMode": "https://schema.org/OfflineEventAttendanceMode",
+            "url": "https://pyconf.example",
+            "description": "Python developer conference in Hyderabad.",
+            "location": {"name": "HICC", "address": {"addressLocality": "Hyderabad", "addressCountry": "IN"}},
+        }
+        html = f'<script type="application/ld+json">{json.dumps(ld)}</script>'
+        with patch("backend.collector._http_get_text", return_value=html):
+            out = collect_dev_events(conn=None, geocode_budget=[0])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["source"], "dev_events")
+        self.assertEqual(out[0]["category"], "conference")
+        self.assertIsNotNone(out[0]["latitude"])
+
+    def test_hackerearth_bevy_and_codeforces(self):
+        from unittest.mock import patch
+        from backend.collector import collect_cncf, collect_codeforces, collect_gdg, collect_hackerearth
+
+        he_payload = {
+            "response": [
+                {
+                    "title": "Cloud AI Challenge",
+                    "challenge_type": "Hackathon",
+                    "status": "UPCOMING",
+                    "start_utc_tz": "2027-01-10 00:00:00+00:00",
+                    "end_utc_tz": "2027-01-25 00:00:00+00:00",
+                    "url": "https://he.example/cloud-ai",
+                    "description": "Build cloud-native AI solutions.",
+                },
+                {
+                    "title": "Old Challenge",
+                    "status": "PREVIOUS",
+                    "url": "https://he.example/old",
+                },
+            ]
+        }
+        with patch("backend.collector._http_get_json", return_value=he_payload):
+            he_out = collect_hackerearth(conn=None, geocode_budget=[0])
+        self.assertEqual(len(he_out), 1)
+        self.assertEqual(he_out[0]["source"], "hackerearth")
+
+        bevy_payload = {
+            "results": [
+                {
+                    "id": 43,
+                    "title": "GDG Cloud Summit Bengaluru February 2027",
+                    "start_date": "2027-02-05T09:00:00Z",
+                    "end_date": "2027-02-05T17:00:00Z",
+                    "url": "https://gdg.example/43",
+                    "is_virtual": False,
+                    "description_short": "Developer cloud talks and hands-on labs.",
+                    "chapter": {"city": "Bengaluru", "country_name": "India", "title": "GDG Cloud Bengaluru"},
+                },
+                {
+                    "id": 42,
+                    "title": "GDG Cloud Summit Bengaluru January 2027",
+                    "start_date": "2027-01-05T09:00:00Z",
+                    "end_date": "2027-01-05T17:00:00Z",
+                    "url": "https://gdg.example/42",
+                    "is_virtual": False,
+                    "description_short": "Developer cloud talks and hands-on labs.",
+                    "chapter": {"city": "Bengaluru", "country_name": "India", "title": "GDG Cloud Bengaluru"},
+                },
+            ]
+        }
+        with patch("backend.collector._http_get_json", return_value=bevy_payload):
+            gdg_out = collect_gdg(conn=None, geocode_budget=[0])
+            cncf_out = collect_cncf(conn=None, geocode_budget=[0])
+        self.assertEqual(len(gdg_out), 1)
+        self.assertEqual(gdg_out[0]["external_key"], "gdg:42")
+        self.assertEqual(gdg_out[0]["source"], "gdg")
+        self.assertEqual(cncf_out[0]["source"], "cncf")
+        self.assertIsNotNone(gdg_out[0]["latitude"])
+
+        cf_payload = {
+            "result": [
+                {"id": 9999, "name": "Codeforces Round 999 (Div. 3)", "type": "CF", "phase": "BEFORE", "durationSeconds": 7200, "startTimeSeconds": 1800000000},
+                {"id": 1000, "name": "Old Round", "type": "CF", "phase": "FINISHED", "durationSeconds": 7200, "startTimeSeconds": 1600000000},
+            ]
+        }
+        with patch("backend.collector._http_get_json", return_value=cf_payload):
+            cf_out = collect_codeforces(conn=None, geocode_budget=[0])
+        self.assertEqual(len(cf_out), 1)
+        self.assertEqual(cf_out[0]["source"], "codeforces")
+        self.assertEqual(cf_out[0]["category"], "competition")
+        self.assertEqual(cf_out[0]["team_size"], "Individual")
+        self.assertTrue(cf_out[0]["summary"].startswith("Codeforces Round 999 (Div. 3)"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

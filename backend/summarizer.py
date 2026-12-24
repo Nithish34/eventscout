@@ -114,8 +114,11 @@ def _split_sentences(text: str) -> list[str]:
         # Skip lines that are pure headings or separators
         if len(line) < 25 and not line.endswith("."):
             continue
-        # Break paragraphs into sentences without splitting on common abbreviations
-        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", line)
+        # Break paragraphs into sentences without splitting on common abbreviations (e.g. "Div. 3", "Dr. Smith")
+        parts = re.split(
+            r"(?<=[.!?])(?<!\bDiv\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bProf\.)(?<!\bSt\.)(?<!\bNo\.)(?<!\bVol\.)(?<!\bvs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bFig\.)\s+(?=[A-Z0-9\"'(\[])",
+            line,
+        )
         for p in parts:
             p = p.strip(" -–—:;,|")
             if len(p) >= 28:

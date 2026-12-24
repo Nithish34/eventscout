@@ -1185,10 +1185,772 @@ def collect_confs_tech(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# 6. MAJOR LEAGUE HACKING (MLH 2027)
+# ---------------------------------------------------------------------------
+def collect_mlh(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    url = "https://mlh.io/seasons/2027/events"
+    raw_html = _http_get_text(url, timeout=14.0)
+    m = re.search(r'<script[^>]*data-page="app"[^>]*>(.*?)</script>', raw_html, re.DOTALL)
+    if not m:
+        return []
+    dp = json.loads(m.group(1))
+    items = (dp.get("props") or {}).get("upcomingEvents") or []
+    events: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for item in items:
+        eid = str(item.get("id") or item.get("slug") or "")
+        if not eid or eid in seen:
+            continue
+        seen.add(eid)
+
+        title = strip_html(item.get("name") or "").strip()
+        if not title:
+            continue
+        start_date = _parse_iso_date(item.get("startsAt"))
+        end_date = _parse_iso_date(item.get("endsAt"))
+        if _is_expired(start_date, end_date, None):
+            continue
+
+        fmt = (item.get("formatType") or item.get("formatLabel") or "").lower()
+        if "digital" in fmt or "online" in fmt or "virtual" in fmt:
+            mode = "online"
+        elif "hybrid" in fmt:
+            mode = "hybrid"
+        else:
+            mode = "offline"
+
+        loc_raw = strip_html(item.get("location") or "").strip()
+        venue = strip_html(item.get("venueAddress") or "").strip()
+        parts = [p.strip() for p in loc_raw.split(",") if p.strip()]
+        city = parts[0] if parts else ""
+        state = parts[1] if len(parts) >= 2 else ""
+        country = parts[-1] if len(parts) >= 3 else ""
+
+        lat, lng, prec = (None, None, "online")
+        if mode != "online" and (loc_raw or venue):
+            lat, lng, prec = resolve_event_coordinates(
+                venue=venue,
+                city=city,
+                state=state,
+                country=country,
+                raw_location=f"{venue} {loc_raw}",
+                mode=mode,
+                conn=conn,
+                allow_remote=geocode_budget[0] > 0,
+                budget=geocode_budget,
+            )
+
+        location_display = "Online · Global" if mode == "online" else (loc_raw or venue or "Location TBA")
+        date_display = _format_date_range(start_date, end_date) or strip_html(item.get("dateRange") or "")
+        organizer = strip_html(item.get("organizationName") or "Major League Hacking").strip()
+        link = (item.get("websiteUrl") or "").strip()
+        if not link.startswith("http"):
+            rel = (item.get("url") or "").strip()
+            link = f"https://mlh.io{rel}" if rel.startswith("/") else "https://mlh.io/seasons/2027/events"
+
+        desc = (
+            f"{title} is an official Major League Hacking (MLH) 2027 season hackathon"
+            + (f" hosted by {organizer}" if organizer and organizer != "Major League Hacking" else "")
+            + (f" in {location_display}" if mode != "online" and location_display else " held online")
+            + f". Scheduled for {date_display}."
+        )
+        summary = build_summary(
+            title=title,
+            category="hackathon",
+            mode=mode,
+            raw_text=desc,
+            organizer=organizer,
+            location_display=location_display,
+            date_display=date_display,
+            themes=["MLH 2027", "Student Hackathon"],
+        )
+        highlights = build_highlights(
+            mode=mode,
+            date_display=date_display,
+            is_paid=False,
+            themes=["MLH 2027", "Student Hackathon"],
+        )
+        events.append(
+            {
+                "external_key": f"mlh:{eid}",
+                "fingerprint": _make_fingerprint(title, city if mode != "online" else "online"),
+                "source": "mlh",
+                "title": title,
+                "category": "hackathon",
+                "mode": mode,
+                "summary": summary,
+                "raw_description": desc,
+                "highlights": highlights,
+                "organizer": organizer,
+                "venue": venue[:160],
+                "city": city,
+                "state": state,
+                "country": country,
+                "location_display": location_display,
+                "latitude": lat,
+                "longitude": lng,
+                "geo_precision": prec,
+                "start_date": start_date,
+                "end_date": end_date,
+                "deadline_date": start_date,
+                "date_display": date_display,
+                "prize_text": "",
+                "team_size": "1–4 members",
+                "is_paid": False,
+                "registrations_count": None,
+                "themes": ["MLH 2027", "Hackathon"],
+                "eligibility": ["Students"],
+                "url": link,
+                "image_url": item.get("backgroundUrl") or item.get("logoUrl") or "",
+            }
+        )
+    return events
+
+
+# ---------------------------------------------------------------------------
+# 7. LUMA (India Tech & Builder Hubs via __NEXT_DATA__)
+# ---------------------------------------------------------------------------
+_LUMA_TECH_KEYWORDS = (
+    "hack",
+    "ai",
+    "ml",
+    "llm",
+    "agent",
+    "build",
+    "code",
+    "coding",
+    "dev",
+    "developer",
+    "software",
+    "cloud",
+    "data",
+    "python",
+    "rust",
+    "web",
+    "web3",
+    "crypto",
+    "blockchain",
+    "startup",
+    "founder",
+    "product",
+    "tech",
+    "robot",
+    "hardware",
+    "cyber",
+    "security",
+    "design",
+    "ux",
+    "workshop",
+    "jam",
+    "demo",
+    "summit",
+    "conference",
+    "pitch",
+    "research",
+    "paper",
+    "open source",
+    "oss",
+)
+
+
+def collect_luma(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    cities = ["bangalore", "mumbai", "delhi", "hyderabad", "pune", "chennai"]
+    seen_ids: set[str] = set()
+    events: list[dict[str, Any]] = []
+
+    for slug in cities:
+        url = f"https://luma.com/{slug}"
+        try:
+            raw_html = _http_get_text(url, timeout=12.0)
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw_html, re.DOTALL)
+            if not m:
+                continue
+            data = json.loads(m.group(1))
+            entries = (
+                data.get("props", {})
+                .get("pageProps", {})
+                .get("initialData", {})
+                .get("data", {})
+                .get("events", [])
+            )
+        except Exception as exc:
+            logger.warning("Luma/%s failed: %s", slug, exc)
+            continue
+
+        for entry in entries:
+            ev = entry.get("event") or {}
+            eid = str(entry.get("api_id") or ev.get("api_id") or "")
+            if not eid or eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+
+            title = strip_html(ev.get("name") or "").strip()
+            if not title:
+                continue
+            hosts = entry.get("hosts") or []
+            organizer = strip_html((hosts[0] or {}).get("name") or "") if hosts and isinstance(hosts[0], dict) else "Luma Community"
+            host_bio = strip_html((hosts[0] or {}).get("bio_short") or "") if hosts and isinstance(hosts[0], dict) else ""
+
+            # Filter out non-tech lifestyle mixers from general city calendars
+            filter_hay = f"{title} {host_bio}".lower()
+            if not any(kw in filter_hay for kw in _LUMA_TECH_KEYWORDS):
+                continue
+
+            start_date = _parse_iso_date(ev.get("start_at") or entry.get("start_at"))
+            end_date = _parse_iso_date(ev.get("end_at"))
+            if _is_expired(start_date, end_date, None):
+                continue
+
+            loc_type = (ev.get("location_type") or "offline").lower()
+            mode = "online" if loc_type == "online" else "offline"
+            addr = ev.get("geo_address_info") or {}
+            city = strip_html(addr.get("city") or slug.title()).strip() if isinstance(addr, dict) else slug.title()
+            state = strip_html(addr.get("region") or "").strip() if isinstance(addr, dict) else ""
+            country = strip_html(addr.get("country") or "India").strip() if isinstance(addr, dict) else "India"
+            venue = strip_html(addr.get("address") or "").strip() if isinstance(addr, dict) else ""
+
+            coord = ev.get("coordinate") or {}
+            lat: float | None = None
+            lng: float | None = None
+            prec = "online" if mode == "online" else "none"
+            if isinstance(coord, dict) and coord.get("latitude") is not None and coord.get("longitude") is not None:
+                try:
+                    lat = float(coord["latitude"])
+                    lng = float(coord["longitude"])
+                    prec = "venue"
+                except (ValueError, TypeError):
+                    lat, lng = None, None
+            if lat is None and mode != "online":
+                lat, lng, prec = resolve_event_coordinates(
+                    venue=venue,
+                    city=city,
+                    state=state,
+                    country=country,
+                    raw_location=f"{venue} {city} {state} {country}",
+                    mode=mode,
+                    conn=conn,
+                    allow_remote=geocode_budget[0] > 0,
+                    budget=geocode_budget,
+                )
+
+            location_display = _safe_location_display(venue, city, state, country, mode)
+            date_display = _format_date_range(start_date, end_date)
+            ev_slug = (ev.get("url") or "").strip()
+            event_url = ev_slug if ev_slug.startswith("http") else (f"https://luma.com/{ev_slug}" if ev_slug else url)
+
+            tinfo = entry.get("ticket_info") or {}
+            is_paid = None
+            if isinstance(tinfo, dict) and tinfo.get("is_free") is not None:
+                is_paid = not bool(tinfo["is_free"])
+            guest_count = entry.get("guest_count")
+            try:
+                guest_count = int(guest_count) if guest_count is not None else None
+            except (ValueError, TypeError):
+                guest_count = None
+
+            category = classify_category(title, default="workshop", desc=host_bio)
+            raw_desc = f"{title} hosted by {organizer} in {location_display}."
+            if host_bio:
+                raw_desc += f" {host_bio}"
+
+            summary = build_summary(
+                title=title,
+                category=category,
+                mode=mode,
+                raw_text=raw_desc,
+                organizer=organizer,
+                location_display=location_display,
+                date_display=date_display,
+            )
+            highlights = build_highlights(
+                mode=mode,
+                date_display=date_display,
+                is_paid=is_paid,
+                registrations_count=guest_count,
+                themes=["Luma", city],
+            )
+            events.append(
+                {
+                    "external_key": f"luma:{eid}",
+                    "fingerprint": _make_fingerprint(title, city if mode != "online" else "online"),
+                    "source": "luma",
+                    "title": title,
+                    "category": category,
+                    "mode": mode,
+                    "summary": summary,
+                    "raw_description": raw_desc[:1200],
+                    "highlights": highlights,
+                    "organizer": organizer,
+                    "venue": venue[:160],
+                    "city": city,
+                    "state": state,
+                    "country": country,
+                    "location_display": location_display,
+                    "latitude": lat,
+                    "longitude": lng,
+                    "geo_precision": prec,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "deadline_date": start_date,
+                    "date_display": date_display,
+                    "prize_text": "",
+                    "team_size": "",
+                    "is_paid": is_paid,
+                    "registrations_count": guest_count,
+                    "themes": ["Tech Community", city],
+                    "eligibility": [],
+                    "url": event_url,
+                    "image_url": ev.get("cover_url") or "",
+                }
+            )
+    return events
+
+
+# ---------------------------------------------------------------------------
+# 8. DEV.EVENTS INDIA (schema.org EducationEvent JSON-LD)
+# ---------------------------------------------------------------------------
+def collect_dev_events(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    raw_html = _http_get_text("https://dev.events/AS/IN", timeout=12.0)
+    blocks = re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', raw_html, re.DOTALL)
+    seen: set[str] = set()
+    events: list[dict[str, Any]] = []
+
+    for block in blocks:
+        try:
+            d = json.loads(block)
+        except Exception:
+            continue
+        if not isinstance(d, dict) or d.get("@type") not in ("Event", "EducationEvent", "BusinessEvent"):
+            continue
+
+        title = strip_html(d.get("name") or "").strip()
+        link = (d.get("url") or "").strip()
+        if not title or not link:
+            continue
+        key = f"dev_events:{normalize_place(title)}:{(d.get('startDate') or '')[:10]}"
+        if key in seen:
+            continue
+        seen.add(key)
+
+        start_date = _parse_iso_date(d.get("startDate"))
+        end_date = _parse_iso_date(d.get("endDate")) or start_date
+        if _is_expired(start_date, end_date, None):
+            continue
+
+        att = str(d.get("eventAttendanceMode") or "").lower()
+        mode = "online" if "online" in att and "mixed" not in att else ("hybrid" if "mixed" in att else "offline")
+
+        loc_obj = d.get("location") or {}
+        city = ""
+        country = "India" if mode != "online" else ""
+        venue = ""
+        if isinstance(loc_obj, dict):
+            venue = strip_html(loc_obj.get("name") or "").strip()
+            addr = loc_obj.get("address") or {}
+            if isinstance(addr, dict):
+                city = strip_html(addr.get("addressLocality") or "").strip()
+                c_raw = addr.get("addressCountry")
+                if isinstance(c_raw, str):
+                    country = c_raw.strip()
+                elif isinstance(c_raw, dict):
+                    country = strip_html(c_raw.get("name") or "India")
+        desc = strip_html(d.get("description") or "").strip()
+        if not city and mode != "online":
+            m_city = re.search(r"\bin\s+([A-Z][a-zA-Z\s]+?)(?:\.|,| on )", desc)
+            if m_city:
+                city = m_city.group(1).strip()[:40]
+
+        lat, lng, prec = (None, None, "online")
+        if mode != "online":
+            lat, lng, prec = resolve_event_coordinates(
+                venue=venue,
+                city=city,
+                country=country or "India",
+                raw_location=f"{venue} {city} {desc[:120]}",
+                mode=mode,
+                conn=conn,
+                allow_remote=geocode_budget[0] > 0,
+                budget=geocode_budget,
+            )
+
+        location_display = _safe_location_display(venue, city, "", country, mode)
+        date_display = _format_date_range(start_date, end_date)
+        category = classify_category(title, default="conference", desc=desc)
+        summary = build_summary(
+            title=title,
+            category=category,
+            mode=mode,
+            raw_text=desc,
+            location_display=location_display,
+            date_display=date_display,
+        )
+        highlights = build_highlights(mode=mode, date_display=date_display, themes=["Developer Conference"])
+        events.append(
+            {
+                "external_key": key,
+                "fingerprint": _make_fingerprint(title, city if mode != "online" else "online"),
+                "source": "dev_events",
+                "title": title,
+                "category": category,
+                "mode": mode,
+                "summary": summary,
+                "raw_description": desc[:1500],
+                "highlights": highlights,
+                "organizer": "Dev.events India",
+                "venue": venue[:160],
+                "city": city,
+                "state": "",
+                "country": country,
+                "location_display": location_display,
+                "latitude": lat,
+                "longitude": lng,
+                "geo_precision": prec,
+                "start_date": start_date,
+                "end_date": end_date,
+                "deadline_date": start_date,
+                "date_display": date_display,
+                "prize_text": "",
+                "team_size": "",
+                "is_paid": None,
+                "registrations_count": None,
+                "themes": ["Developer Events"],
+                "eligibility": [],
+                "url": link,
+                "image_url": d.get("image") if isinstance(d.get("image"), str) else "",
+            }
+        )
+    return events
+
+
+# ---------------------------------------------------------------------------
+# 9. HACKEREARTH (Public Challenge Feed)
+# ---------------------------------------------------------------------------
+def collect_hackerearth(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    payload = _http_get_json("https://www.hackerearth.com/chrome-extension/events/", timeout=12.0)
+    items = (payload or {}).get("response") or []
+    events: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for item in items:
+        status = (item.get("status") or "").upper()
+        if status not in ("ONGOING", "UPCOMING"):
+            continue
+        title = strip_html(item.get("title") or "").strip()
+        link = (item.get("url") or "").strip()
+        if not title or not link or link in seen:
+            continue
+        seen.add(link)
+
+        start_date = _parse_iso_date(str(item.get("start_utc_tz") or "").replace(" ", "T"))
+        end_date = _parse_iso_date(str(item.get("end_utc_tz") or "").replace(" ", "T"))
+        if _is_expired(start_date, end_date, None):
+            continue
+
+        ctype = strip_html(item.get("challenge_type") or "").strip()
+        clean_desc = strip_html(item.get("description") or "").strip()
+        category = classify_category(f"{title} {ctype}", default="hackathon", desc=clean_desc)
+        date_display = _format_date_range(start_date, end_date)
+        summary = build_summary(
+            title=title,
+            category=category,
+            mode="online",
+            raw_text=clean_desc,
+            organizer="HackerEarth",
+            date_display=date_display,
+            deadline_date=end_date,
+            themes=[ctype] if ctype else None,
+        )
+        highlights = build_highlights(
+            mode="online",
+            date_display=date_display,
+            deadline_date=end_date,
+            is_paid=False,
+            themes=[ctype] if ctype else ["Coding"],
+        )
+        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50]
+        events.append(
+            {
+                "external_key": f"hackerearth:{slug}",
+                "fingerprint": _make_fingerprint(title, "online"),
+                "source": "hackerearth",
+                "title": title,
+                "category": category,
+                "mode": "online",
+                "summary": summary,
+                "raw_description": clean_desc[:2000],
+                "highlights": highlights,
+                "organizer": "HackerEarth",
+                "venue": "",
+                "city": "",
+                "state": "",
+                "country": "",
+                "location_display": "Online · Global",
+                "latitude": None,
+                "longitude": None,
+                "geo_precision": "online",
+                "start_date": start_date,
+                "end_date": end_date,
+                "deadline_date": end_date,
+                "date_display": date_display,
+                "prize_text": "",
+                "team_size": "",
+                "is_paid": False,
+                "registrations_count": None,
+                "themes": [ctype] if ctype else ["Hackathon"],
+                "eligibility": [],
+                "url": link,
+                "image_url": "",
+            }
+        )
+    return events
+
+
+# ---------------------------------------------------------------------------
+# 10 & 11. BEVY COMMUNITY COLLECTOR (GDG & CNCF)
+# ---------------------------------------------------------------------------
+def _collect_bevy_source(
+    source_name: str,
+    api_url: str,
+    default_org: str,
+    default_cat: str,
+    conn,
+    geocode_budget: list[int],
+    max_items: int = 30,
+) -> list[dict[str, Any]]:
+    payload = _http_get_json(f"{api_url}?page_size=150&order_by=-start_date&status=Published", timeout=14.0)
+    results = (payload or {}).get("results") or []
+    events: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    seen_series: set[str] = set()
+
+    # Prefer India events first, then soonest upcoming date
+    def _is_india(ev: dict[str, Any]) -> bool:
+        ch = ev.get("chapter") or {}
+        return "india" in f"{ch.get('country_name') or ''} {ch.get('city') or ''} {ev.get('title') or ''}".lower()
+
+    results.sort(key=lambda e: (0 if _is_india(e) else 1, str(e.get("start_date") or "9999")))
+
+    _month_pat = re.compile(
+        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|202\d|edition)\b",
+        re.I,
+    )
+
+    for item in results:
+        if len(events) >= max_items:
+            break
+        eid = str(item.get("id") or item.get("url") or "")
+        if not eid or eid in seen:
+            continue
+        seen.add(eid)
+
+        title = strip_html(item.get("title") or "").strip()
+        link = (item.get("url") or "").strip()
+        if not title or not link:
+            continue
+
+        start_date = _parse_iso_date(item.get("start_date"))
+        end_date = _parse_iso_date(item.get("end_date")) or start_date
+        if _is_expired(start_date, end_date, None):
+            continue
+
+        ch = item.get("chapter") or {}
+        city = strip_html(ch.get("city") or "").strip()
+        country = strip_html(ch.get("country_name") or "").strip()
+        org = strip_html(ch.get("title") or default_org).strip()
+
+        # Collapse recurring monthly series from the same chapter to their soonest upcoming occurrence
+        series_stem = re.sub(r"[^a-z0-9]+", " ", _month_pat.sub("", title.lower())).strip()
+        series_key = f"{org.lower()}|{series_stem[:48]}"
+        if series_stem and series_key in seen_series:
+            continue
+        seen_series.add(series_key)
+
+        is_virtual = bool(item.get("is_virtual")) or city.lower() in ("online", "virtual") or "online" in org.lower()
+        mode = "online" if is_virtual else "offline"
+
+        lat, lng, prec = (None, None, "online")
+        if mode != "online" and (city or country):
+            lat, lng, prec = resolve_event_coordinates(
+                city=city,
+                country=country,
+                raw_location=f"{city}, {country}",
+                mode=mode,
+                conn=conn,
+                allow_remote=geocode_budget[0] > 0,
+                budget=geocode_budget,
+            )
+
+        location_display = "Online · Global" if mode == "online" else _safe_location_display("", city, "", country, mode)
+        date_display = _format_date_range(start_date, end_date)
+        raw_desc = strip_html(item.get("description_short") or item.get("description") or "").strip()
+        category = classify_category(title, default=default_cat, desc=raw_desc)
+        summary = build_summary(
+            title=title,
+            category=category,
+            mode=mode,
+            raw_text=raw_desc,
+            organizer=org,
+            location_display=location_display,
+            date_display=date_display,
+            themes=[default_org],
+        )
+        highlights = build_highlights(
+            mode=mode,
+            date_display=date_display,
+            is_paid=False,
+            themes=[default_org],
+        )
+        events.append(
+            {
+                "external_key": f"{source_name}:{eid}",
+                "fingerprint": _make_fingerprint(title, city if mode != "online" else "online"),
+                "source": source_name,
+                "title": title,
+                "category": category,
+                "mode": mode,
+                "summary": summary,
+                "raw_description": raw_desc[:1500],
+                "highlights": highlights,
+                "organizer": org,
+                "venue": "",
+                "city": "" if mode == "online" else city,
+                "state": "",
+                "country": country,
+                "location_display": location_display,
+                "latitude": lat,
+                "longitude": lng,
+                "geo_precision": prec,
+                "start_date": start_date,
+                "end_date": end_date,
+                "deadline_date": start_date,
+                "date_display": date_display,
+                "prize_text": "",
+                "team_size": "",
+                "is_paid": False,
+                "registrations_count": None,
+                "themes": [default_org],
+                "eligibility": [],
+                "url": link,
+                "image_url": "",
+            }
+        )
+    return events
+
+
+def collect_gdg(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    return _collect_bevy_source(
+        source_name="gdg",
+        api_url="https://gdg.community.dev/api/event/",
+        default_org="Google Developer Groups",
+        default_cat="workshop",
+        conn=conn,
+        geocode_budget=geocode_budget,
+        max_items=28,
+    )
+
+
+def collect_cncf(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    return _collect_bevy_source(
+        source_name="cncf",
+        api_url="https://community.cncf.io/api/event/",
+        default_org="CNCF Cloud Native",
+        default_cat="conference",
+        conn=conn,
+        geocode_budget=geocode_budget,
+        max_items=20,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 12. CODEFORCES (Upcoming Competitive Programming Contests)
+# ---------------------------------------------------------------------------
+def collect_codeforces(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
+    payload = _http_get_json("https://codeforces.com/api/contest.list?gym=false", timeout=12.0)
+    results = (payload or {}).get("result") or []
+    events: list[dict[str, Any]] = []
+
+    upcoming = [c for c in results if (c.get("phase") or "") == "BEFORE"]
+    upcoming.sort(key=lambda c: c.get("startTimeSeconds") or 0)
+
+    for c in upcoming[:12]:
+        cid = c.get("id")
+        title = strip_html(c.get("name") or "").strip()
+        if not cid or not title:
+            continue
+        ts = c.get("startTimeSeconds")
+        dur_sec = int(c.get("durationSeconds") or 0)
+        start_date = None
+        if ts:
+            start_date = datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat()
+        date_display = _format_date_range(start_date, start_date)
+        dur_hours = f"{dur_sec / 3600:.1f}".rstrip("0").rstrip(".") + " hours" if dur_sec else ""
+        ctype = str(c.get("type") or "CF")
+
+        desc = (
+            f"{title} is an upcoming online competitive programming contest on Codeforces"
+            + (f" ({dur_hours}, {ctype} rules)" if dur_hours else f" ({ctype} rules)")
+            + (f", starting {date_display}." if date_display else ".")
+        )
+        summary = build_summary(
+            title=title,
+            category="competition",
+            mode="online",
+            raw_text=desc,
+            organizer="Codeforces",
+            date_display=date_display,
+            themes=["Competitive Programming", "Algorithms"],
+        )
+        highlights = build_highlights(
+            mode="online",
+            date_display=date_display,
+            deadline_date=start_date,
+            team_size="Individual",
+            is_paid=False,
+            themes=["Competitive Programming", ctype],
+        )
+        events.append(
+            {
+                "external_key": f"codeforces:{cid}",
+                "fingerprint": _make_fingerprint(title, "online"),
+                "source": "codeforces",
+                "title": title,
+                "category": "competition",
+                "mode": "online",
+                "summary": summary,
+                "raw_description": desc,
+                "highlights": highlights,
+                "organizer": "Codeforces",
+                "venue": "",
+                "city": "",
+                "state": "",
+                "country": "",
+                "location_display": "Online · Global",
+                "latitude": None,
+                "longitude": None,
+                "geo_precision": "online",
+                "start_date": start_date,
+                "end_date": start_date,
+                "deadline_date": start_date,
+                "date_display": date_display,
+                "prize_text": "",
+                "team_size": "Individual",
+                "is_paid": False,
+                "registrations_count": None,
+                "themes": ["Competitive Programming", "Algorithms"],
+                "eligibility": ["Open to all"],
+                "url": f"https://codeforces.com/contests/{cid}",
+                "image_url": "",
+            }
+        )
+    return events
+
+
+# ---------------------------------------------------------------------------
 # ORCHESTRATOR
 # ---------------------------------------------------------------------------
 def run_collection(trigger: str = "manual") -> dict[str, Any]:
-    """Run all five autonomous collectors, persist results, and record run telemetry."""
+    """Run all twelve autonomous collectors, persist results, and record run telemetry."""
     global _is_collecting
     if not _collect_lock.acquire(blocking=False):
         return {"status": "already_running", "message": "A collection run is already in progress."}
@@ -1208,6 +1970,13 @@ def run_collection(trigger: str = "manual") -> dict[str, Any]:
         ("devpost", collect_devpost),
         ("wikicfp", collect_wikicfp),
         ("confs_tech", collect_confs_tech),
+        ("mlh", collect_mlh),
+        ("luma", collect_luma),
+        ("dev_events", collect_dev_events),
+        ("hackerearth", collect_hackerearth),
+        ("gdg", collect_gdg),
+        ("cncf", collect_cncf),
+        ("codeforces", collect_codeforces),
     ]
 
     try:
