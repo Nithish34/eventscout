@@ -634,11 +634,7 @@
     $("team-select").value = state.team;
     $("closing-soon-btn").classList.toggle("active", state.closingSoon);
     $("closing-soon-btn").setAttribute("aria-pressed", String(state.closingSoon));
-    document.querySelectorAll(".cat-tab").forEach((t) => {
-      const active = t.dataset.category === state.category;
-      t.classList.toggle("active", active);
-      t.setAttribute("aria-selected", String(active));
-    });
+    updateFilterControlsUI();
     return hasUrlLoc;
   }
 
@@ -666,11 +662,6 @@
         return { ...ev, distance_km: dist };
       });
 
-    const countsByCategory = { all: allEvents.length };
-    allEvents.forEach((ev) => {
-      countsByCategory[ev.category] = (countsByCategory[ev.category] || 0) + 1;
-    });
-
     const pickNearest = (list) => {
       let cands = list.filter(
         (ev) => ev.distance_km != null && (ev.mode === "offline" || ev.mode === "hybrid") && (ev.geo_precision === "venue" || ev.geo_precision === "city")
@@ -684,8 +675,7 @@
     const qTokens = state.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const maxDist = state.radius ? Number(state.radius) : null;
 
-    const filtered = allEvents.filter((ev) => {
-      if (state.category !== "all" && ev.category !== state.category) return false;
+    const matchesNonCategory = (ev) => {
       if (state.mode !== "all" && ev.mode !== state.mode) return false;
       if (state.source !== "all" && ev.source !== state.source) return false;
       if (state.fee === "free" && ev.is_paid !== false) return false;
@@ -693,10 +683,17 @@
       if (state.team === "solo" && !isSoloEvent(ev)) return false;
       if (state.team === "team" && (!ev.team_size || isSoloEvent(ev))) return false;
       if (state.closingSoon && !isClosingSoonEvent(ev)) return false;
-      if (maxDist != null && ev.mode !== "online") {
+      if (maxDist != null && state.mode !== "online" && ev.mode !== "online") {
         if (ev.distance_km == null || ev.distance_km > maxDist) return false;
       }
       if (qTokens.length) {
+        const modeText =
+          ev.mode === "online"
+            ? "online virtual remote"
+            : ev.mode === "hybrid"
+            ? "hybrid"
+            : "offline in-person in person";
+        const feeText = ev.is_paid === false ? "free" : ev.is_paid === true ? "paid" : "";
         const hay = [
           ev.title,
           ev.summary,
@@ -706,6 +703,11 @@
           ev.country,
           ev.venue,
           ev.category,
+          CATEGORY_LABELS[ev.category] || "",
+          ev.source,
+          SOURCE_LABELS[ev.source] || "",
+          modeText,
+          feeText,
           (ev.themes || []).join(" "),
           (ev.eligibility || []).join(" "),
         ]
@@ -715,7 +717,18 @@
         if (!qTokens.every((tok) => hay.includes(tok))) return false;
       }
       return true;
+    };
+
+    // Cross-filtered category counts reflect every active filter except category
+    const baseMatches = allEvents.filter(matchesNonCategory);
+    const countsByCategory = { all: baseMatches.length };
+    baseMatches.forEach((ev) => {
+      countsByCategory[ev.category] = (countsByCategory[ev.category] || 0) + 1;
     });
+
+    const filtered = state.category === "all"
+      ? baseMatches.slice()
+      : baseMatches.filter((ev) => ev.category === state.category);
 
     const nearestInFilter = pickNearest(filtered);
 
@@ -1031,11 +1044,148 @@
         el.textContent = String(cnt);
         const tab = el.closest(".cat-tab");
         if (tab && c !== "all") {
-          tab.hidden = cnt === 0 && state.category !== c;
+          tab.hidden = false;
+          tab.classList.toggle("is-empty", cnt === 0 && state.category !== c);
         }
       }
     });
     $("saved-count").textContent = String(state.savedIds.size);
+  }
+
+  function countPanelFilters() {
+    let n = 0;
+    if (state.mode !== "all") n += 1;
+    if (state.radius !== "" && state.mode !== "online") n += 1;
+    if (state.source !== "all") n += 1;
+    if (state.fee !== "all") n += 1;
+    if (state.team !== "all") n += 1;
+    if (state.closingSoon) n += 1;
+    return n;
+  }
+
+  function updateFilterControlsUI() {
+    const hasQuery = Boolean(state.q.trim() || $("search-input").value);
+    const kbd = $("search-kbd");
+    if (kbd) kbd.hidden = hasQuery;
+    $("search-clear-btn").hidden = !hasQuery;
+
+    // Disable distance radius when filtering strictly to online events
+    const isOnlineOnly = state.mode === "online";
+    $("radius-select").disabled = isOnlineOnly;
+    const radiusHint = $("radius-hint");
+    if (radiusHint) radiusHint.hidden = !isOnlineOnly;
+
+    // Update Filters button badge
+    const panelCount = countPanelFilters();
+    const badge = $("filters-badge");
+    const trigger = $("toggle-filters-btn");
+    if (badge && trigger) {
+      badge.hidden = panelCount === 0;
+      badge.textContent = String(panelCount);
+      trigger.classList.toggle("has-active", panelCount > 0);
+    }
+
+    // Update category tab active state
+    document.querySelectorAll(".cat-tab").forEach((t) => {
+      const active = t.dataset.category === state.category;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", String(active));
+    });
+  }
+
+  function renderActiveFilterChips(visibleCount) {
+    const bar = $("active-filters-bar");
+    const list = $("active-chips-list");
+    const resetBtn = $("reset-filters-btn");
+    const panelSummary = $("panel-match-summary");
+
+    if (panelSummary) {
+      panelSummary.textContent = `Showing ${visibleCount} matching ${visibleCount === 1 ? "event" : "events"}`;
+    }
+
+    const chips = [];
+    if (state.q.trim()) {
+      chips.push({ key: "q", label: `“${state.q.trim()}”` });
+    }
+    if (state.category !== "all") {
+      chips.push({ key: "category", label: CATEGORY_LABELS[state.category] || state.category });
+    }
+    if (state.mode !== "all") {
+      chips.push({ key: "mode", label: MODE_LABELS[state.mode] || state.mode });
+    }
+    if (state.radius !== "" && state.mode !== "online") {
+      chips.push({ key: "radius", label: `Within ${Number(state.radius).toLocaleString()} km` });
+    }
+    if (state.source !== "all") {
+      chips.push({ key: "source", label: `Source: ${SOURCE_LABELS[state.source] || state.source}` });
+    }
+    if (state.fee !== "all") {
+      chips.push({ key: "fee", label: state.fee === "free" ? "Free" : "Paid" });
+    }
+    if (state.team !== "all") {
+      chips.push({ key: "team", label: state.team === "solo" ? "Solo" : "Team" });
+    }
+    if (state.closingSoon) {
+      chips.push({ key: "closingSoon", label: "Closing soon" });
+    }
+    if (state.savedOnly) {
+      chips.push({ key: "savedOnly", label: "Saved only" });
+    }
+
+    if (bar && list) {
+      bar.hidden = chips.length === 0;
+      list.innerHTML = chips
+        .map(
+          (c) => `
+        <span class="active-chip">
+          <span>${escapeHtml(c.label)}</span>
+          <button type="button" class="active-chip-remove" data-remove-filter="${escapeHtml(c.key)}" aria-label="Remove ${escapeHtml(c.label)} filter">×</button>
+        </span>
+      `
+        )
+        .join("");
+    }
+    if (resetBtn) resetBtn.hidden = chips.length === 0;
+  }
+
+  function removeSingleFilter(key) {
+    if (key === "q") {
+      state.q = "";
+      $("search-input").value = "";
+    } else if (key === "category") {
+      state.category = "all";
+    } else if (key === "mode") {
+      state.mode = "all";
+      $("mode-select").value = "all";
+    } else if (key === "radius") {
+      state.radius = "";
+      $("radius-select").value = "";
+    } else if (key === "source") {
+      state.source = "all";
+      $("source-select").value = "all";
+    } else if (key === "fee") {
+      state.fee = "all";
+      $("fee-select").value = "all";
+    } else if (key === "team") {
+      state.team = "all";
+      $("team-select").value = "all";
+    } else if (key === "closingSoon") {
+      state.closingSoon = false;
+      $("closing-soon-btn").classList.remove("active");
+      $("closing-soon-btn").setAttribute("aria-pressed", "false");
+    } else if (key === "savedOnly") {
+      state.savedOnly = false;
+      $("saved-toggle-btn").classList.remove("active");
+      $("saved-toggle-btn").setAttribute("aria-pressed", "false");
+      resetPagination();
+      updateFilterControlsUI();
+      renderEventsFeed();
+      updateFullMap(true);
+      return;
+    }
+    resetPagination();
+    updateFilterControlsUI();
+    fetchEvents();
   }
 
   function renderNearestHero(isFiltered) {
@@ -1198,28 +1348,18 @@
     const onlineGrid = $("events-grid-online");
     const divider = $("online-divider");
     const empty = $("empty-state");
-    const resetBtn = $("reset-filters-btn");
     const lmLocalWrap = $("load-more-local-wrap");
     const lmLocalBtn = $("load-more-local-btn");
     const lmOnlineWrap = $("load-more-online-wrap");
     const lmOnlineBtn = $("load-more-online-btn");
 
-    const hasFilters =
-      state.category !== "all" ||
-      state.mode !== "all" ||
-      state.source !== "all" ||
-      state.fee !== "all" ||
-      state.team !== "all" ||
-      state.closingSoon ||
-      state.radius !== "" ||
-      state.q.trim() !== "" ||
-      state.savedOnly;
-    resetBtn.hidden = !hasFilters;
-
     let visible = state.events;
     if (state.savedOnly) {
       visible = visible.filter((e) => state.savedIds.has(e.id));
     }
+
+    updateFilterControlsUI();
+    renderActiveFilterChips(visible.length);
 
     if (!visible.length) {
       localGrid.innerHTML = "";
@@ -1584,6 +1724,8 @@
 
     $("search-input").value = "";
     $("search-clear-btn").hidden = true;
+    const sug = $("search-suggestions");
+    if (sug) sug.hidden = true;
     $("mode-select").value = "all";
     $("radius-select").value = "";
     $("sort-select").value = "nearest";
@@ -1595,11 +1737,7 @@
     $("saved-toggle-btn").classList.remove("active");
     $("saved-toggle-btn").setAttribute("aria-pressed", "false");
 
-    document.querySelectorAll(".cat-tab").forEach((t) => {
-      const active = t.dataset.category === "all";
-      t.classList.toggle("active", active);
-      t.setAttribute("aria-selected", String(active));
-    });
+    updateFilterControlsUI();
     fetchEvents();
   }
 
@@ -1726,24 +1864,98 @@
       renderEventsFeed();
     });
 
-    // Search
+    // Search + quick suggestions + keyboard shortcut (/)
     let searchTimer = null;
-    $("search-input").addEventListener("input", (e) => {
+    const searchInput = $("search-input");
+    const suggestionsBox = $("search-suggestions");
+    const showSuggestions = () => {
+      if (suggestionsBox && !searchInput.value.trim()) {
+        suggestionsBox.hidden = false;
+      }
+    };
+    const hideSuggestions = () => {
+      if (suggestionsBox) suggestionsBox.hidden = true;
+    };
+
+    searchInput.addEventListener("focus", showSuggestions);
+    searchInput.addEventListener("input", (e) => {
       const val = e.target.value;
-      $("search-clear-btn").hidden = !val;
+      updateFilterControlsUI();
+      if (val.trim()) hideSuggestions();
+      else showSuggestions();
       clearTimeout(searchTimer);
+      const delay = state.dataMode === "static" ? 80 : 220;
       searchTimer = setTimeout(() => {
         state.q = val;
         resetPagination();
         fetchEvents();
-      }, 220);
+      }, delay);
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        hideSuggestions();
+        if (searchInput.value) {
+          e.stopPropagation();
+          searchInput.value = "";
+          state.q = "";
+          resetPagination();
+          updateFilterControlsUI();
+          fetchEvents();
+        } else {
+          searchInput.blur();
+        }
+      }
     });
     $("search-clear-btn").addEventListener("click", () => {
-      $("search-input").value = "";
-      $("search-clear-btn").hidden = true;
+      searchInput.value = "";
       state.q = "";
       resetPagination();
+      updateFilterControlsUI();
       fetchEvents();
+      searchInput.focus();
+    });
+    document.querySelectorAll(".suggestion-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const q = chip.dataset.query || "";
+        searchInput.value = q;
+        state.q = q;
+        hideSuggestions();
+        resetPagination();
+        updateFilterControlsUI();
+        fetchEvents();
+      });
+    });
+    document.addEventListener("click", (e) => {
+      if (!$("search-box").contains(e.target)) hideSuggestions();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      const modalOpen = !$("location-modal").hidden || !$("detail-drawer").hidden || !$("collector-drawer").hidden;
+      if (modalOpen) return;
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+
+    // Collapsible filter panel
+    const setFilterPanelOpen = (open) => {
+      const panel = $("filter-panel");
+      const btn = $("toggle-filters-btn");
+      panel.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+    };
+    $("toggle-filters-btn").addEventListener("click", () => {
+      setFilterPanelOpen($("filter-panel").hidden);
+    });
+    $("panel-done-btn").addEventListener("click", () => setFilterPanelOpen(false));
+    $("panel-clear-btn").addEventListener("click", resetFilters);
+
+    // Individual active chip removal
+    $("active-chips-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-remove-filter]");
+      if (btn) removeSingleFilter(btn.dataset.removeFilter);
     });
 
     // Category tabs
@@ -1751,11 +1963,7 @@
       tab.addEventListener("click", () => {
         state.category = tab.dataset.category;
         resetPagination();
-        document.querySelectorAll(".cat-tab").forEach((t) => {
-          const active = t === tab;
-          t.classList.toggle("active", active);
-          t.setAttribute("aria-selected", String(active));
-        });
+        updateFilterControlsUI();
         fetchEvents();
       });
     });
@@ -1764,11 +1972,13 @@
     $("mode-select").addEventListener("change", (e) => {
       state.mode = e.target.value;
       resetPagination();
+      updateFilterControlsUI();
       fetchEvents();
     });
     $("radius-select").addEventListener("change", (e) => {
       state.radius = e.target.value;
       resetPagination();
+      updateFilterControlsUI();
       fetchEvents();
     });
     $("sort-select").addEventListener("change", (e) => {
@@ -1779,16 +1989,19 @@
     $("source-select").addEventListener("change", (e) => {
       state.source = e.target.value;
       resetPagination();
+      updateFilterControlsUI();
       fetchEvents();
     });
     $("fee-select").addEventListener("change", (e) => {
       state.fee = e.target.value;
       resetPagination();
+      updateFilterControlsUI();
       fetchEvents();
     });
     $("team-select").addEventListener("change", (e) => {
       state.team = e.target.value;
       resetPagination();
+      updateFilterControlsUI();
       fetchEvents();
     });
     $("closing-soon-btn").addEventListener("click", () => {
@@ -1796,6 +2009,7 @@
       resetPagination();
       $("closing-soon-btn").classList.toggle("active", state.closingSoon);
       $("closing-soon-btn").setAttribute("aria-pressed", String(state.closingSoon));
+      updateFilterControlsUI();
       fetchEvents();
     });
     $("saved-toggle-btn").addEventListener("click", () => {

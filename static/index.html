@@ -173,82 +173,162 @@
 
     <!-- Discovery & Filter Controls -->
     <section class="filter-section" aria-label="Filter and search events">
-      <div class="search-and-controls">
-        <div class="search-box">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <div class="search-primary-row">
+        <div class="search-box" id="search-box">
+          <svg class="search-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8" />
             <path d="m21 21-4.3-4.3" />
           </svg>
           <input
             type="search"
             id="search-input"
-            placeholder="Search hackathons, papers, cities…"
+            placeholder="Search hackathons, AI, papers, cities, or sources…"
             aria-label="Search events"
+            aria-controls="search-suggestions"
+            aria-autocomplete="list"
             autocomplete="off"
           />
+          <kbd class="search-kbd" id="search-kbd" aria-hidden="true">/</kbd>
           <button type="button" id="search-clear-btn" class="search-clear" aria-label="Clear search" hidden>×</button>
+
+          <div class="search-suggestions" id="search-suggestions" role="listbox" aria-label="Quick search suggestions" hidden>
+            <div class="suggestions-label">Try searching</div>
+            <div class="suggestions-list" id="suggestions-list">
+              <button type="button" class="suggestion-chip" data-query="AI">AI</button>
+              <button type="button" class="suggestion-chip" data-query="Bengaluru">Bengaluru</button>
+              <button type="button" class="suggestion-chip" data-query="online">Online</button>
+              <button type="button" class="suggestion-chip" data-query="free">Free</button>
+              <button type="button" class="suggestion-chip" data-query="hackathon">Hackathon</button>
+              <button type="button" class="suggestion-chip" data-query="research">Research</button>
+              <button type="button" class="suggestion-chip" data-query="cloud">Cloud</button>
+              <button type="button" class="suggestion-chip" data-query="codeforces">Codeforces</button>
+            </div>
+          </div>
         </div>
 
-        <div class="control-group">
-          <label class="select-wrap" for="mode-select">
-            <span class="sr-only">Attendance mode</span>
-            <select id="mode-select" aria-label="Filter by mode">
-              <option value="all">All Modes</option>
-              <option value="offline">In-Person</option>
-              <option value="hybrid">Hybrid</option>
-              <option value="online">Online</option>
-            </select>
-          </label>
-
-          <label class="select-wrap" for="radius-select">
-            <span class="sr-only">Maximum distance</span>
-            <select id="radius-select" aria-label="Filter by radius">
-              <option value="">Any Distance</option>
-              <option value="50">Within 50 km</option>
-              <option value="250">Within 250 km</option>
-              <option value="600">Within 600 km</option>
-              <option value="1500">Within 1,500 km</option>
-            </select>
-          </label>
-
-          <label class="select-wrap" for="sort-select">
+        <div class="primary-actions">
+          <label class="select-wrap sort-wrap" for="sort-select">
             <span class="sr-only">Sort events</span>
             <select id="sort-select" aria-label="Sort events">
               <option value="nearest">Nearest First</option>
-              <option value="soonest">Deadline / Soonest</option>
+              <option value="soonest">Soonest / Deadline</option>
               <option value="popular">Most Popular</option>
               <option value="newest">Recently Collected</option>
             </select>
           </label>
 
-          <label class="select-wrap" for="fee-select">
-            <span class="sr-only">Registration fee</span>
-            <select id="fee-select" aria-label="Filter by fee">
-              <option value="all">Any Fee</option>
-              <option value="free">Free</option>
-              <option value="paid">Paid</option>
-            </select>
-          </label>
-
-          <label class="select-wrap" for="team-select">
-            <span class="sr-only">Team format</span>
-            <select id="team-select" aria-label="Filter by team format">
-              <option value="all">Any Team</option>
-              <option value="solo">Solo</option>
-              <option value="team">Team</option>
-            </select>
-          </label>
-
-          <button type="button" class="toggle-chip" id="closing-soon-btn" aria-pressed="false">
-            Closing Soon
+          <button
+            type="button"
+            class="toggle-chip filters-trigger"
+            id="toggle-filters-btn"
+            aria-expanded="false"
+            aria-controls="filter-panel"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <line x1="4" y1="6" x2="20" y2="6" />
+              <line x1="7" y1="12" x2="17" y2="12" />
+              <line x1="10" y1="18" x2="14" y2="18" />
+            </svg>
+            <span>Filters</span>
+            <span class="filter-count-badge" id="filters-badge" hidden>0</span>
           </button>
 
-          <button type="button" class="toggle-chip" id="saved-toggle-btn" aria-pressed="false">
+          <button type="button" class="toggle-chip saved-chip" id="saved-toggle-btn" aria-pressed="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
             </svg>
-            Saved <span id="saved-count" class="count-num">0</span>
+            <span class="saved-label">Saved</span>
+            <span id="saved-count" class="count-num">0</span>
           </button>
+        </div>
+      </div>
+
+      <!-- Collapsible Labeled Filter Panel -->
+      <div class="filter-panel" id="filter-panel" role="region" aria-label="Additional filters" hidden>
+        <div class="filter-panel-grid">
+          <div class="filter-field">
+            <label class="field-label" for="mode-select">Attendance Mode</label>
+            <div class="select-wrap">
+              <select id="mode-select" aria-label="Filter by mode">
+                <option value="all">All Modes</option>
+                <option value="offline">In-Person</option>
+                <option value="hybrid">Hybrid</option>
+                <option value="online">Online</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <label class="field-label" for="radius-select">Distance from You</label>
+            <div class="select-wrap">
+              <select id="radius-select" aria-label="Filter by radius">
+                <option value="">Any Distance</option>
+                <option value="50">Within 50 km</option>
+                <option value="250">Within 250 km</option>
+                <option value="600">Within 600 km</option>
+                <option value="1500">Within 1,500 km</option>
+              </select>
+            </div>
+            <span class="field-hint" id="radius-hint" hidden>Not applied to online events</span>
+          </div>
+
+          <div class="filter-field">
+            <label class="field-label" for="source-select">Event Source</label>
+            <div class="select-wrap">
+              <select id="source-select" class="source-select" aria-label="Filter by source">
+                <option value="all">All 12 Sources</option>
+                <option value="unstop">Unstop</option>
+                <option value="devfolio">Devfolio</option>
+                <option value="devpost">Devpost</option>
+                <option value="mlh">MLH</option>
+                <option value="hackerearth">HackerEarth</option>
+                <option value="luma">Luma</option>
+                <option value="dev_events">Dev.events</option>
+                <option value="gdg">GDG</option>
+                <option value="cncf">CNCF</option>
+                <option value="codeforces">Codeforces</option>
+                <option value="wikicfp">WikiCFP</option>
+                <option value="confs_tech">Confs.tech</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <label class="field-label" for="fee-select">Registration Fee</label>
+            <div class="select-wrap">
+              <select id="fee-select" aria-label="Filter by fee">
+                <option value="all">Any Fee</option>
+                <option value="free">Free</option>
+                <option value="paid">Paid</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <label class="field-label" for="team-select">Team Format</label>
+            <div class="select-wrap">
+              <select id="team-select" aria-label="Filter by team format">
+                <option value="all">Any Format</option>
+                <option value="solo">Solo / Individual</option>
+                <option value="team">Team</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <span class="field-label">Urgency</span>
+            <button type="button" class="toggle-chip panel-chip" id="closing-soon-btn" aria-pressed="false">
+              Closing Soon (≤ 7d)
+            </button>
+          </div>
+        </div>
+
+        <div class="filter-panel-footer">
+          <span class="panel-match-summary" id="panel-match-summary">Showing all upcoming events</span>
+          <div class="panel-footer-actions">
+            <button type="button" class="btn-link-muted" id="panel-clear-btn">Reset filters</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="panel-done-btn">Done</button>
+          </div>
         </div>
       </div>
 
@@ -261,32 +341,22 @@
         <button type="button" class="cat-tab" data-category="ideathon" role="tab" aria-selected="false">Ideathons <span class="tab-count" id="count-ideathon">0</span></button>
         <button type="button" class="cat-tab" data-category="competition" role="tab" aria-selected="false">Competitions <span class="tab-count" id="count-competition">0</span></button>
       </div>
+
+      <!-- Removable Active Filter Chips -->
+      <div class="active-filters-bar" id="active-filters-bar" aria-label="Active filters" hidden>
+        <div class="active-chips-list" id="active-chips-list"></div>
+        <button type="button" class="reset-btn" id="reset-filters-btn" hidden>Clear all</button>
+      </div>
     </section>
 
     <!-- Results Header -->
     <div class="results-bar">
       <p class="results-summary" id="results-summary">Loading collected events…</p>
-      <div class="view-toggle" role="group" aria-label="View and source controls">
+      <div class="view-toggle" role="group" aria-label="Display mode">
         <div class="segmented-toggle" role="group" aria-label="Display mode">
           <button type="button" class="seg-btn active" id="view-list-btn" aria-pressed="true">List</button>
           <button type="button" class="seg-btn" id="view-map-btn" aria-pressed="false">Map</button>
         </div>
-        <select id="source-select" class="source-select" aria-label="Filter by source">
-          <option value="all">All Sources</option>
-          <option value="unstop">Unstop</option>
-          <option value="devfolio">Devfolio</option>
-          <option value="devpost">Devpost</option>
-          <option value="mlh">MLH</option>
-          <option value="hackerearth">HackerEarth</option>
-          <option value="luma">Luma</option>
-          <option value="dev_events">Dev.events</option>
-          <option value="gdg">GDG</option>
-          <option value="cncf">CNCF</option>
-          <option value="codeforces">Codeforces</option>
-          <option value="wikicfp">WikiCFP</option>
-          <option value="confs_tech">Confs.tech</option>
-        </select>
-        <button type="button" class="reset-btn" id="reset-filters-btn" hidden>Reset filters</button>
       </div>
     </div>
 
