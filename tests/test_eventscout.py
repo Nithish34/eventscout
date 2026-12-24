@@ -492,5 +492,39 @@ class TestExpandedCollectors(unittest.TestCase):
         self.assertTrue(cf_out[0]["summary"].startswith("Codeforces Round 999 (Div. 3)"))
 
 
+class TestFreshnessAndCaching(unittest.TestCase):
+    def test_sw_v3_and_network_first_policy(self):
+        root = Path(__file__).resolve().parent.parent
+        sw = (root / "static" / "sw.js").read_text(encoding="utf-8")
+        self.assertIn("eventscout-shell-v3", sw)
+        self.assertIn("eventscout-data-v3", sw)
+        self.assertIn('cache: fetchMode', sw)
+        self.assertIn('"reload"', sw)
+        self.assertIn('"no-cache"', sw)
+        self.assertIn("networkFirst(req, DATA_CACHE)", sw)
+        self.assertIn("networkFirst(req, SHELL_CACHE", sw)
+
+    def test_app_avoids_no_store_on_static_snapshots(self):
+        root = Path(__file__).resolve().parent.parent
+        app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn('events.json", forceReload ? { cache: "no-store" }', app_js)
+        self.assertNotIn('status.json", forceReload ? { cache: "no-store" }', app_js)
+        self.assertIn('cache: forceReload ? "reload" : "no-cache"', app_js)
+        self.assertIn('updateViaCache: "none"', app_js)
+        self.assertIn("reg.update()", app_js)
+
+    def test_built_headers_revalidate_data_and_bundle(self):
+        from scripts.build_pages import DIST_DIR, export_static_data
+
+        headers_path = DIST_DIR / "_headers"
+        if not headers_path.exists():
+            export_static_data()
+        headers = headers_path.read_text(encoding="utf-8")
+        for route in ("/static/data/*.json", "/static/app.js", "/static/styles.css", "/index.html"):
+            self.assertIn(route, headers)
+        self.assertNotIn("max-age=300", headers)
+        self.assertNotIn("/static/app.js\n  Cache-Control: public, max-age=3600", headers)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

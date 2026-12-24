@@ -179,12 +179,18 @@ def export_static_data() -> dict[str, int]:
         if src.exists():
             shutil.copy2(src, DIST_DIR / root_asset)
 
-    # Security & optimal cache headers
+    # Security & always-fresh ETag revalidation headers
     (DIST_DIR / "_headers").write_text(
         """/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
 
 /sw.js
   Cache-Control: no-cache, must-revalidate
@@ -193,13 +199,13 @@ def export_static_data() -> dict[str, int]:
   Cache-Control: public, max-age=3600
 
 /static/data/*.json
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /static/styles.css
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
 
 /static/app.js
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
 """,
         encoding="utf-8",
     )

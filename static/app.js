@@ -85,6 +85,8 @@
     gpsBannerDismissed: false,
     dataMode: "auto", // "api" | "static"
     staticEventsCache: null,
+    staticEventsGeneratedAt: null,
+    resyncedForStamp: null,
     staticDescriptionsCache: null,
     staticStatusCache: null,
     knownPlaces: {},
@@ -357,7 +359,7 @@
           return;
         }
       }
-      const res = await fetch("/static/data/cities.json");
+      const res = await fetch("/static/data/cities.json", { cache: "no-cache" });
       if (!res.ok) return;
       const data = await res.json();
       state.knownPlaces = data.places || {};
@@ -753,17 +755,22 @@
 
   async function ensureStaticEvents(forceReload = false) {
     if (!forceReload && state.staticEventsCache) return state.staticEventsCache;
-    const res = await fetch("/static/data/events.json", forceReload ? { cache: "no-store" } : undefined);
+    const res = await fetch("/static/data/events.json", {
+      cache: forceReload ? "reload" : "no-cache",
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
     state.staticEventsCache = payload.events || [];
+    state.staticEventsGeneratedAt = payload.generated_at || null;
     return state.staticEventsCache;
   }
 
-  async function ensureStaticDescriptions() {
-    if (state.staticDescriptionsCache) return state.staticDescriptionsCache;
+  async function ensureStaticDescriptions(forceReload = false) {
+    if (!forceReload && state.staticDescriptionsCache) return state.staticDescriptionsCache;
     try {
-      const res = await fetch("/static/data/descriptions.json");
+      const res = await fetch("/static/data/descriptions.json", {
+        cache: forceReload ? "reload" : "no-cache",
+      });
       if (!res.ok) return {};
       const payload = await res.json();
       state.staticDescriptionsCache = payload.descriptions || {};
@@ -923,7 +930,7 @@
         });
         if (state.q.trim()) params.set("q", state.q.trim());
         if (state.radius) params.set("max_distance_km", state.radius);
-        const res = await fetch(`/api/events?${params.toString()}`);
+        const res = await fetch(`/api/events?${params.toString()}`, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         data = await res.json();
       } else {
@@ -959,17 +966,33 @@
     try {
       let status;
       if (state.dataMode === "api") {
-        const res = await fetch("/api/status");
+        const res = await fetch("/api/status", { cache: "no-store" });
         if (!res.ok) return null;
         status = await res.json();
       } else {
         if (!forceReload && state.staticStatusCache) {
           status = state.staticStatusCache;
         } else {
-          const res = await fetch("/static/data/status.json", forceReload ? { cache: "no-store" } : undefined);
+          const res = await fetch("/static/data/status.json", {
+            cache: forceReload ? "reload" : "no-cache",
+          });
           if (!res.ok) return null;
           status = await res.json();
           state.staticStatusCache = status;
+        }
+
+        // Keep events.json and status.json in sync if a newer snapshot lands mid-rollout
+        if (
+          !forceReload &&
+          state.staticEventsGeneratedAt &&
+          status.generated_at &&
+          status.generated_at > state.staticEventsGeneratedAt &&
+          state.resyncedForStamp !== status.generated_at
+        ) {
+          state.resyncedForStamp = status.generated_at;
+          state.staticDescriptionsCache = null;
+          await ensureStaticEvents(true);
+          await fetchEvents();
         }
       }
 
@@ -1486,6 +1509,7 @@
       btn.disabled = true;
       btn.textContent = "Reloading snapshot…";
       try {
+        state.staticDescriptionsCache = null;
         await ensureStaticEvents(true);
         const st = await fetchStatus(true, true);
         await fetchEvents();
@@ -1811,7 +1835,12 @@
     if (!("serviceWorker" in navigator)) return;
     const isSecure = window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
     if (!isSecure) return;
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
+      .catch(() => {});
   }
 
   // --- Boot ---

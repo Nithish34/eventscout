@@ -456,9 +456,38 @@ def favicon():
     return Response(status_code=204)
 
 
+@app.middleware("http")
+async def add_cache_headers(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    elif path == "/sw.js":
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    elif path in ("/", "/index.html") or path.startswith("/static/data/"):
+        response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
+    return response
+
+
 # Serve static frontend
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/sw.js", include_in_schema=False)
+def serve_sw():
+    sw_path = STATIC_DIR / "sw.js"
+    if not sw_path.exists():
+        raise HTTPException(status_code=404, detail="Service worker not found.")
+    return FileResponse(str(sw_path), media_type="application/javascript")
+
+
+@app.get("/manifest.json", include_in_schema=False)
+def serve_manifest():
+    manifest_path = STATIC_DIR / "manifest.json"
+    if not manifest_path.exists():
+        raise HTTPException(status_code=404, detail="Manifest not found.")
+    return FileResponse(str(manifest_path), media_type="application/manifest+json")
 
 
 @app.get("/")
