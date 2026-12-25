@@ -28,6 +28,14 @@
   --cat-conf-bg: #eaf1f8;
   --cat-work-fg: #66550f;
   --cat-work-bg: #f7f2de;
+  --cat-meetup-fg: #1e5470;
+  --cat-meetup-bg: #e6f1f6;
+  --cat-ctf-fg: #8c2323;
+  --cat-ctf-bg: #faeaea;
+  --cat-case-fg: #513582;
+  --cat-case-bg: #efeaf8;
+  --cat-fellow-fg: #245c3f;
+  --cat-fellow-bg: #e6f4ec;
   --cat-idea-fg: #752a48;
   --cat-idea-bg: #f7eaf0;
   --cat-comp-fg: #3c4350;
@@ -331,6 +339,10 @@ button {
 .cat-badge[data-cat="paper_presentation"] { background: var(--cat-paper-bg); color: var(--cat-paper-fg); }
 .cat-badge[data-cat="conference"] { background: var(--cat-conf-bg); color: var(--cat-conf-fg); }
 .cat-badge[data-cat="workshop"] { background: var(--cat-work-bg); color: var(--cat-work-fg); }
+.cat-badge[data-cat="meetup"] { background: var(--cat-meetup-bg); color: var(--cat-meetup-fg); }
+.cat-badge[data-cat="ctf"] { background: var(--cat-ctf-bg); color: var(--cat-ctf-fg); }
+.cat-badge[data-cat="case_challenge"] { background: var(--cat-case-bg); color: var(--cat-case-fg); }
+.cat-badge[data-cat="fellowship"] { background: var(--cat-fellow-bg); color: var(--cat-fellow-fg); }
 .cat-badge[data-cat="ideathon"] { background: var(--cat-idea-bg); color: var(--cat-idea-fg); }
 .cat-badge[data-cat="competition"] { background: var(--cat-comp-bg); color: var(--cat-comp-fg); }
 

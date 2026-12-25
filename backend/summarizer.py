@@ -19,6 +19,19 @@ _BOILERPLATE_RE = re.compile(
 # Domain terms that signal high-information sentences for technical/academic events
 _SIGNAL_TERMS = {
     "hackathon": 2.2,
+    "ctf": 2.4,
+    "capture the flag": 2.6,
+    "security": 1.4,
+    "meetup": 1.8,
+    "demo day": 1.8,
+    "networking": 1.4,
+    "case study": 2.2,
+    "strategy": 1.5,
+    "product": 1.4,
+    "fellowship": 2.4,
+    "scholarship": 2.4,
+    "grant": 2.0,
+    "stipend": 2.0,
     "paper": 2.4,
     "presentation": 2.0,
     "research": 2.2,
@@ -74,6 +87,10 @@ CATEGORY_LABELS = {
     "workshop": "workshop",
     "ideathon": "ideathon",
     "competition": "technical competition",
+    "meetup": "tech meetup and community session",
+    "ctf": "cybersecurity Capture The Flag (CTF) competition",
+    "case_challenge": "case study and strategy challenge",
+    "fellowship": "fellowship, scholarship, or grant program",
 }
 
 

@@ -9,6 +9,10 @@
     paper_presentation: "Paper Presentation",
     conference: "Conference",
     workshop: "Workshop",
+    meetup: "Meetup",
+    ctf: "CTF & Security",
+    case_challenge: "Case Challenge",
+    fellowship: "Fellowship",
     ideathon: "Ideathon",
     competition: "Competition",
   };
@@ -18,6 +22,10 @@
     paper_presentation: "#b34919",
     conference: "#1d4973",
     workshop: "#8c7410",
+    meetup: "#1e5470",
+    ctf: "#8c2323",
+    case_challenge: "#513582",
+    fellowship: "#245c3f",
     ideathon: "#752a48",
     competition: "#4a5261",
   };
@@ -1036,7 +1044,19 @@
 
   // --- Rendering ---
   function renderCategoryCounts() {
-    const cats = ["all", "hackathon", "paper_presentation", "conference", "workshop", "ideathon", "competition"];
+    const cats = [
+      "all",
+      "hackathon",
+      "paper_presentation",
+      "conference",
+      "workshop",
+      "meetup",
+      "ctf",
+      "case_challenge",
+      "fellowship",
+      "ideathon",
+      "competition",
+    ];
     cats.forEach((c) => {
       const cnt = state.countsByCategory[c] || 0;
       const el = $(`count-${c}`);

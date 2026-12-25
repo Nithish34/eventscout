@@ -90,6 +90,16 @@ class TestClassifier(unittest.TestCase):
         self.assertEqual(classify_category("Vertex Innovate 2027 Hackathon"), "hackathon")
         self.assertEqual(classify_category("Hands-on Cloud Security Workshop"), "workshop")
         self.assertEqual(classify_category("GIDS Developer Summit"), "conference")
+        self.assertEqual(classify_category("AI Builders Meetup Bengaluru"), "meetup")
+        self.assertEqual(classify_category("Founder Demo Day & Networking Night"), "meetup")
+        self.assertEqual(classify_category("Nullcon Jeopardy CTF 2027"), "ctf")
+        self.assertEqual(classify_category("Capture The Flag Cybersecurity Contest"), "ctf")
+        self.assertEqual(classify_category("Product Case Study Challenge 2027"), "case_challenge")
+        self.assertEqual(classify_category("National Strategy Case Competition"), "case_challenge")
+        self.assertEqual(classify_category("Open Source Research Fellowship 2027"), "fellowship")
+        self.assertEqual(classify_category("Women in Tech Scholarship Program"), "fellowship")
+        # Ensure word boundary avoids false substring match on 'ctf'
+        self.assertEqual(classify_category("Factfinders Coding Contest"), "competition")
 
 
 class TestDatabaseAndAPI(unittest.TestCase):
@@ -682,6 +692,134 @@ class TestCoveragePagination(unittest.TestCase):
             out = collect_devpost(conn=None, geocode_budget=[0])
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(out), 0)
+
+    def test_devfolio_pagination_stops_on_partial_page(self):
+        from unittest.mock import patch
+        from backend.collector import collect_devfolio
+
+        calls = []
+
+        def fake_post(url, payload, timeout=14.0):
+            if payload.get("type") == "application_open":
+                calls.append(payload.get("from"))
+                if payload.get("from") == 0:
+                    hits = [
+                        {
+                            "_source": {
+                                "uuid": f"u{i}",
+                                "slug": f"hack-{i}",
+                                "name": f"Devfolio Hack {i}",
+                                "is_online": True,
+                                "starts_at": "2027-02-10T00:00:00Z",
+                                "ends_at": "2027-02-12T00:00:00Z",
+                            }
+                        }
+                        for i in range(40)
+                    ]
+                    return {"hits": {"hits": hits}}
+                return {
+                    "hits": {
+                        "hits": [
+                            {
+                                "_source": {
+                                    "uuid": "u40",
+                                    "slug": "hack-40",
+                                    "name": "Devfolio Hack 40",
+                                    "is_online": True,
+                                    "starts_at": "2027-02-10T00:00:00Z",
+                                    "ends_at": "2027-02-12T00:00:00Z",
+                                }
+                            }
+                        ]
+                    }
+                }
+            return {"hits": {"hits": []}}
+
+        with patch("backend.collector._http_post_json", side_effect=fake_post):
+            out = collect_devfolio(conn=None, geocode_budget=[0])
+        self.assertEqual(calls, [0, 40])
+        self.assertEqual(len(out), 41)
+
+    def test_confs_tech_multi_year_no_global_cap(self):
+        from unittest.mock import patch
+        from backend.collector import collect_confs_tech
+
+        def fake_get_json(url, timeout=10.0):
+            if "/2027/python.json" in url:
+                return [
+                    {
+                        "name": f"PyGlobal {i}",
+                        "url": f"https://pyglobal-{i}.example",
+                        "startDate": "2027-06-01",
+                        "endDate": "2027-06-02",
+                        "city": "Berlin",
+                        "country": "Germany",
+                    }
+                    for i in range(20)
+                ]
+            if "/2028/rust.json" in url:
+                return [
+                    {
+                        "name": "RustConf 2028",
+                        "url": "https://rustconf-2028.example",
+                        "startDate": "2028-09-01",
+                        "endDate": "2028-09-03",
+                        "city": "London",
+                        "country": "UK",
+                    }
+                ]
+            raise FileNotFoundError(url)
+
+        with patch("backend.collector._http_get_json", side_effect=fake_get_json):
+            out = collect_confs_tech(conn=None, geocode_budget=[0])
+        self.assertEqual(len(out), 21)
+
+    def test_mlh_multi_season_dedup_and_dev_events_multi_region(self):
+        import json
+        from unittest.mock import patch
+        from backend.collector import collect_dev_events, collect_mlh
+
+        def fake_mlh(url, timeout=14.0):
+            ev_id = "shared" if "2026" in url else "shared"
+            events = [
+                {
+                    "id": ev_id,
+                    "name": "MLH Shared Hack",
+                    "startsAt": "2027-03-01T00:00:00Z",
+                    "endsAt": "2027-03-02T00:00:00Z",
+                    "formatType": "digital",
+                    "websiteUrl": "https://mlh-shared.example",
+                }
+            ]
+            if "2026" in url:
+                events.append(
+                    {
+                        "id": "only-2026",
+                        "name": "MLH 2026 Finale",
+                        "startsAt": "2027-01-15T00:00:00Z",
+                        "endsAt": "2027-01-16T00:00:00Z",
+                        "formatType": "digital",
+                        "websiteUrl": "https://mlh-2026.example",
+                    }
+                )
+            return f'<script data-page="app" type="application/json">{json.dumps({"props": {"upcomingEvents": events}})}</script>'
+
+        with patch("backend.collector._http_get_text", side_effect=fake_mlh):
+            mlh_out = collect_mlh(conn=None, geocode_budget=[0])
+        self.assertEqual(len(mlh_out), 2)
+
+        def fake_de(url, timeout=12.0):
+            if url.endswith("/AS/IN"):
+                ld = {"@type": "EducationEvent", "name": "India Conf", "startDate": "2027-03-01", "url": "https://in.example", "eventAttendanceMode": "https://schema.org/OnlineEventAttendanceMode"}
+                return f'<script type="application/ld+json">{json.dumps(ld)}</script>'
+            if url.endswith("/EU"):
+                ld = {"@type": "Event", "name": "EU Conf", "startDate": "2027-04-01", "url": "https://eu.example", "eventAttendanceMode": "https://schema.org/OnlineEventAttendanceMode"}
+                return f'<script type="application/ld+json">{json.dumps(ld)}</script>'
+            return ""
+
+        with patch("backend.collector._http_get_text", side_effect=fake_de):
+            de_out = collect_dev_events(conn=None, geocode_budget=[0])
+        self.assertEqual(len(de_out), 2)
 
 
 if __name__ == "__main__":
