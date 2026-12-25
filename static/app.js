@@ -939,7 +939,7 @@
           closing_soon: state.closingSoon ? "true" : "false",
           sort: state.sort,
           include_online: "true",
-          limit: "300",
+          limit: "1000",
         });
         if (state.q.trim()) params.set("q", state.q.trim());
         if (state.radius) params.set("max_distance_km", state.radius);

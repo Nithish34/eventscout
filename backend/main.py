@@ -236,7 +236,7 @@ def list_events(
     sort: str = Query("nearest"),
     max_distance_km: float | None = Query(None, gt=0),
     include_online: bool = Query(True),
-    limit: int = Query(300, ge=1, le=500),
+    limit: int = Query(500, ge=1, le=1200),
     offset: int = Query(0, ge=0),
 ) -> dict[str, Any]:
     conn = get_connection()

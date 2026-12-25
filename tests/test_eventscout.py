@@ -340,59 +340,87 @@ class TestExpandedCollectors(unittest.TestCase):
         self.assertIsNotNone(out[0]["latitude"])
 
     def test_luma_filters_non_tech_and_preserves_venue_coords(self):
-        import json
         from unittest.mock import patch
         from backend.collector import collect_luma
 
-        fake_next = {
-            "props": {
-                "pageProps": {
-                    "initialData": {
-                        "data": {
-                            "events": [
-                                {
-                                    "api_id": "evt-tech",
-                                    "hosts": [{"name": "BLR AI", "bio_short": "Builders community"}],
-                                    "ticket_info": {"is_free": True},
-                                    "guest_count": 120,
-                                    "event": {
-                                        "name": "AI Agents Build Jam",
-                                        "start_at": "2027-02-20T05:00:00Z",
-                                        "end_at": "2027-02-20T11:00:00Z",
-                                        "location_type": "offline",
-                                        "url": "ai-jam-blr",
-                                        "coordinate": {"latitude": 12.9352, "longitude": 77.6245},
-                                        "geo_address_info": {"city": "Bengaluru", "region": "Karnataka", "country": "India"},
-                                    },
-                                },
-                                {
-                                    "api_id": "evt-noise",
-                                    "hosts": [{"name": "Run Club", "bio_short": "Weekend jogging"}],
-                                    "event": {
-                                        "name": "Sunday Morning Coffee Walk",
-                                        "start_at": "2027-02-21T02:00:00Z",
-                                        "location_type": "offline",
-                                        "url": "coffee-walk",
-                                    },
-                                },
-                            ]
-                        }
-                    }
-                }
-            }
+        fake_api = {
+            "has_more": False,
+            "next_cursor": None,
+            "entries": [
+                {
+                    "api_id": "evt-tech-later",
+                    "hosts": [{"name": "BLR AI", "bio_short": "Builders community"}],
+                    "ticket_info": {"is_free": True},
+                    "guest_count": 90,
+                    "event": {
+                        "name": "AI Agents Build Jam",
+                        "recurrence_id": "rec-jam",
+                        "start_at": "2027-02-27T05:00:00Z",
+                        "end_at": "2027-02-27T11:00:00Z",
+                        "location_type": "offline",
+                        "url": "ai-jam-blr-2",
+                        "coordinate": {"latitude": 12.9352, "longitude": 77.6245},
+                        "geo_address_info": {"city": "Bengaluru", "region": "Karnataka", "country": "India"},
+                    },
+                },
+                {
+                    "api_id": "evt-tech",
+                    "hosts": [{"name": "BLR AI", "bio_short": "Builders community"}],
+                    "ticket_info": {"is_free": True},
+                    "guest_count": 120,
+                    "event": {
+                        "name": "AI Agents Build Jam",
+                        "recurrence_id": "rec-jam",
+                        "start_at": "2027-02-20T05:00:00Z",
+                        "end_at": "2027-02-20T11:00:00Z",
+                        "location_type": "offline",
+                        "url": "ai-jam-blr",
+                        "coordinate": {"latitude": 12.9352, "longitude": 77.6245},
+                        "geo_address_info": {"city": "Bengaluru", "region": "Karnataka", "country": "India"},
+                    },
+                },
+                {
+                    "api_id": "evt-agi",
+                    "hosts": [{"name": "Collinear", "bio_short": ""}],
+                    "ticket_info": {"is_free": True},
+                    "event": {
+                        "name": "The Road to AGI",
+                        "start_at": "2027-02-22T05:00:00Z",
+                        "location_type": "offline",
+                        "url": "road-to-agi",
+                        "geo_address_info": {"city": "Bengaluru", "country": "India"},
+                    },
+                },
+                {
+                    "api_id": "evt-noise",
+                    "hosts": [{"name": "Run Club", "bio_short": "Weekend jogging trail"}],
+                    "event": {
+                        "name": "Sunday Morning Chai Walk",
+                        "start_at": "2027-02-21T02:00:00Z",
+                        "location_type": "offline",
+                        "url": "chai-walk",
+                    },
+                },
+            ],
         }
-        html = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(fake_next)}</script>'
 
-        def fake_get(url, timeout=12.0):
-            return html if url.endswith("/bangalore") else '<script id="__NEXT_DATA__">{}</script>'
+        def fake_get_json(url, timeout=12.0):
+            if "latitude=12.9716" in url:
+                return fake_api
+            return {"has_more": False, "entries": []}
 
-        with patch("backend.collector._http_get_text", side_effect=fake_get):
+        with patch("backend.collector._http_get_json", side_effect=fake_get_json):
             out = collect_luma(conn=None, geocode_budget=[0])
-        self.assertEqual(len(out), 1)
-        self.assertEqual(out[0]["title"], "AI Agents Build Jam")
-        self.assertEqual(out[0]["geo_precision"], "venue")
-        self.assertAlmostEqual(out[0]["latitude"], 12.9352, places=3)
-        self.assertFalse(out[0]["is_paid"])
+        self.assertEqual(len(out), 2)
+        titles = [e["title"] for e in out]
+        self.assertIn("AI Agents Build Jam", titles)
+        self.assertIn("The Road to AGI", titles)
+        self.assertNotIn("Sunday Morning Chai Walk", titles)
+        jam = [e for e in out if e["title"] == "AI Agents Build Jam"][0]
+        self.assertEqual(jam["external_key"], "luma:evt-tech")
+        self.assertEqual(jam["geo_precision"], "venue")
+        self.assertAlmostEqual(jam["latitude"], 12.9352, places=3)
+        self.assertFalse(jam["is_paid"])
 
     def test_dev_events_jsonld_education_event(self):
         import json
@@ -594,6 +622,66 @@ class TestDataAccuracyGuards(unittest.TestCase):
         self.assertIn("Deadline: Jan 07, 2027", hl)
         self.assertIn("Prize: ₹30,000", hl)
         self.assertNotIn("Free registration", hl)
+
+
+class TestCoveragePagination(unittest.TestCase):
+    def test_unstop_pagination_stops_at_last_page(self):
+        from unittest.mock import patch
+        from backend.collector import collect_unstop
+
+        called_pages = []
+
+        def fake_unstop(url, timeout=14.0):
+            if "opportunity=hackathons" in url:
+                import urllib.parse
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                pg = int(qs.get("page", ["1"])[0])
+                called_pages.append(pg)
+                return {
+                    "data": {
+                        "last_page": 2,
+                        "data": [
+                            {
+                                "id": 100 + pg,
+                                "title": f"Test Hackathon Page {pg}",
+                                "region": "online",
+                                "start_date": "2027-02-10",
+                                "end_date": "2027-02-12",
+                                "public_url": f"hack-{pg}",
+                            }
+                        ],
+                    }
+                }
+            return {"data": {"last_page": 1, "data": []}}
+
+        with patch("backend.collector._http_get_json", side_effect=fake_unstop):
+            out = collect_unstop(conn=None, geocode_budget=[0])
+        self.assertEqual(called_pages, [1, 2])
+        self.assertEqual(len(out), 2)
+
+    def test_devpost_early_stops_on_ended_page(self):
+        from unittest.mock import patch
+        from backend.collector import collect_devpost
+
+        calls = []
+
+        def fake_devpost(url, timeout=14.0):
+            if "challenge_type[]=in-person" in url:
+                calls.append(url)
+                if "page=1" in url:
+                    return {
+                        "hackathons": [
+                            {"id": 1, "title": "Ended 1", "open_state": "ended", "url": "https://d/1", "displayed_location": {"location": "Online"}},
+                            {"id": 2, "title": "Ended 2", "open_state": "ended", "url": "https://d/2", "displayed_location": {"location": "Online"}},
+                        ]
+                    }
+                return {"hackathons": [{"id": 3, "title": "Should Not Fetch", "open_state": "open", "url": "https://d/3"}]}
+            return {"hackathons": []}
+
+        with patch("backend.collector._http_get_json", side_effect=fake_devpost):
+            out = collect_devpost(conn=None, geocode_budget=[0])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(out), 0)
 
 
 if __name__ == "__main__":

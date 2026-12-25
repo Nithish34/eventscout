@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -118,6 +119,7 @@ _PAID_FEE_AMOUNT_RE = re.compile(
 )
 _PAID_MUST_PAY_RE = re.compile(
     r"\b(?:must\s+pay\s+(?:the\s+)?(?:applicable\s+)?registration\s+fee|"
+    r"registration\s+fee\s+is\s+applicable|"
     r"paid\s+(?:registration|entry|event|ticket)|"
     r"non[- ]refundable\s+(?:registration\s+)?fee)\b",
     re.I,
@@ -387,35 +389,45 @@ def _safe_location_display(venue: str, city: str, state: str, country: str, mode
 # ---------------------------------------------------------------------------
 def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
     queries = [
-        ("hackathons", None, "hackathon", 35),
-        ("workshops", None, "workshop", 25),
-        ("conferences", None, "conference", 20),
-        ("all", "paper presentation", "paper_presentation", 20),
-        ("all", "poster presentation", "paper_presentation", 15),
-        ("all", "research paper", "paper_presentation", 15),
-        ("all", "symposium", "paper_presentation", 15),
-        ("all", "ideathon", "ideathon", 20),
-        ("competitions", "coding", "competition", 18),
-        ("competitions", "robotics", "competition", 12),
+        ("hackathons", None, "hackathon", 35, 4),
+        ("workshops", None, "workshop", 30, 3),
+        ("conferences", None, "conference", 30, 1),
+        ("all", "paper presentation", "paper_presentation", 20, 1),
+        ("all", "poster presentation", "paper_presentation", 20, 1),
+        ("all", "research paper", "paper_presentation", 20, 1),
+        ("all", "symposium", "paper_presentation", 20, 1),
+        ("all", "ideathon", "ideathon", 20, 1),
+        ("competitions", "coding", "competition", 30, 2),
+        ("competitions", "robotics", "competition", 20, 1),
     ]
     seen_ids: set[int] = set()
     events: list[dict[str, Any]] = []
 
-    for opp_type, search_term, default_cat, per_page in queries:
-        params: dict[str, Any] = {
-            "opportunity": opp_type,
-            "per_page": per_page,
-            "oppstatus": "open",
-        }
-        if search_term:
-            params["searchTerm"] = search_term
-        url = "https://unstop.com/api/public/opportunity/search-result?" + urllib.parse.urlencode(params)
-        try:
-            payload = _http_get_json(url, timeout=14.0)
-            items = ((payload or {}).get("data") or {}).get("data") or []
-        except Exception as exc:
-            logger.warning("Unstop query %s/%s failed: %s", opp_type, search_term, exc)
-            continue
+    for opp_type, search_term, default_cat, per_page, max_pages in queries:
+        items: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            params: dict[str, Any] = {
+                "opportunity": opp_type,
+                "per_page": per_page,
+                "page": page,
+                "oppstatus": "open",
+            }
+            if search_term:
+                params["searchTerm"] = search_term
+            url = "https://unstop.com/api/public/opportunity/search-result?" + urllib.parse.urlencode(params)
+            try:
+                payload = _http_get_json(url, timeout=14.0)
+                data_obj = (payload or {}).get("data") or {}
+                page_items = data_obj.get("data") or []
+            except Exception as exc:
+                logger.warning("Unstop query %s/%s page %d failed: %s", opp_type, search_term, page, exc)
+                break
+            if not page_items:
+                break
+            items.extend(page_items)
+            last_page = data_obj.get("last_page")
+            if last_page and page >= int(last_page):
+                break
 
         for item in items:
             oid = item.get("id")
@@ -865,23 +877,34 @@ def _parse_devpost_period(period: str) -> tuple[str | None, str | None]:
 
 
 def collect_devpost(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
-    urls = [
-        "https://devpost.com/api/hackathons?search=India&open_state[]=open&per_page=25",
-        "https://devpost.com/api/hackathons?challenge_type[]=in-person&open_state[]=open&per_page=25",
-        "https://devpost.com/api/hackathons?open_state[]=open&order_by=recently-added&per_page=15",
+    query_specs = [
+        ("https://devpost.com/api/hackathons?search=India&open_state[]=open&per_page=40", 1),
+        ("https://devpost.com/api/hackathons?challenge_type[]=in-person&open_state[]=open&per_page=40", 3),
+        ("https://devpost.com/api/hackathons?challenge_type[]=online&open_state[]=open&order_by=recently-added&per_page=40", 3),
     ]
     seen_ids: set[int] = set()
     events: list[dict[str, Any]] = []
 
-    for url in urls:
-        try:
-            payload = _http_get_json(url, timeout=14.0)
-            items = (payload or {}).get("hackathons") or []
-        except Exception as exc:
-            logger.warning("Devpost query failed (%s): %s", url, exc)
-            continue
+    for base_url, max_pages in query_specs:
+        items: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            url = f"{base_url}&page={page}"
+            try:
+                payload = _http_get_json(url, timeout=14.0)
+                page_items = (payload or {}).get("hackathons") or []
+            except Exception as exc:
+                logger.warning("Devpost query failed (%s): %s", url, exc)
+                break
+            if not page_items:
+                break
+            items.extend(page_items)
+            open_cnt = sum(1 for it in page_items if str(it.get("open_state") or "open").lower() == "open")
+            if open_cnt * 2 < len(page_items):
+                break
 
         for item in items:
+            if str(item.get("open_state") or "open").lower() not in ("open", "upcoming"):
+                continue
             hid = item.get("id")
             if not hid or hid in seen_ids:
                 continue
@@ -1074,7 +1097,7 @@ def collect_wikicfp(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             logger.warning("WikiCFP RSS %s failed: %s", cat, exc)
             continue
 
-        for item in root.findall(".//item")[:8]:
+        for item in root.findall(".//item")[:15]:
             guid = (item.findtext("guid") or item.findtext("link") or "").strip()
             if not guid or guid in seen_guids:
                 continue
@@ -1120,11 +1143,11 @@ def collect_wikicfp(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 }
             )
 
-    # Prioritize India CFPs first, then fetch detail pages concurrently (max 4 workers) for up to 32 CFPs
+    # Prioritize India CFPs first, then fetch detail pages concurrently (max 6 workers) for up to 52 CFPs
     candidates.sort(key=lambda c: (0 if c["is_india"] else 1))
-    non_expired_cands = [c for c in candidates[:32] if not _is_expired(c["start_date"], c["end_date"], None)]
+    non_expired_cands = [c for c in candidates[:52] if not _is_expired(c["start_date"], c["end_date"], None)]
     details_by_guid: dict[str, dict[str, str]] = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         future_map = {pool.submit(_fetch_wikicfp_detail, c["link"]): c["guid"] for c in non_expired_cands}
         for fut in as_completed(future_map):
             guid = future_map[fut]
@@ -1147,6 +1170,9 @@ def collect_wikicfp(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
         if detail.get("official_url") and detail["official_url"].startswith("http"):
             target_url = detail["official_url"]
 
+        c_start, c_end, deadline_date = _sanitize_dates(c["start_date"], c["end_date"], deadline_date)
+        c["start_date"] = c_start
+        c["end_date"] = c_end
         if _is_expired(c["start_date"], c["end_date"], deadline_date):
             continue
 
@@ -1258,7 +1284,7 @@ def collect_confs_tech(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
 
         # Prefer India conferences + a curated sample of upcoming global conferences per topic
         india_items = [x for x in items if (x.get("country") or "").lower() == "india"]
-        other_items = [x for x in items if (x.get("country") or "").lower() != "india"][:6]
+        other_items = [x for x in items if (x.get("country") or "").lower() != "india"][:15]
 
         for item in india_items + other_items:
             name = strip_html(item.get("name") or "").strip()
@@ -1492,199 +1518,279 @@ def collect_mlh(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # 7. LUMA (India Tech & Builder Hubs via __NEXT_DATA__)
 # ---------------------------------------------------------------------------
-_LUMA_TECH_KEYWORDS = (
-    "hack",
-    "ai",
-    "ml",
-    "llm",
-    "agent",
-    "build",
-    "code",
-    "coding",
-    "dev",
-    "developer",
-    "software",
-    "cloud",
-    "data",
-    "python",
-    "rust",
-    "web",
-    "web3",
-    "crypto",
-    "blockchain",
-    "startup",
-    "founder",
-    "product",
-    "tech",
-    "robot",
-    "hardware",
-    "cyber",
-    "security",
-    "design",
-    "ux",
-    "workshop",
-    "jam",
-    "demo",
-    "summit",
-    "conference",
-    "pitch",
-    "research",
-    "paper",
-    "open source",
-    "oss",
+_LUMA_TECH_RE = re.compile(
+    r"\b(?:hack(?:athon|ers?)?|buildathon|ai|agi|ml|llm|agent(?:s|ic)?|mcp|rag|evals?|"
+    r"build(?:ers?|ing)?|cod(?:e|ing)|dev(?:eloper|s)?|software|cloud|data|python|rust|"
+    r"web3?|crypto|blockchain|startup|founder|product|tech|robot(?:ics)?|hardware|cyber|"
+    r"security|design|ux|workshop|jam|demo\s*day|summit|conference|pitch|research|paper|"
+    r"open\s*source|oss|openai|claude|anthropic|gemini|cursor|copilot|langgraph|langchain|"
+    r"huggingface|vibecod\w*)\b",
+    re.I,
 )
+
+_LUMA_INDIA_HUBS: list[tuple[str, float, float, int]] = [
+    ("Bengaluru", 12.9716, 77.5946, 2),
+    ("Mumbai", 19.0760, 72.8777, 1),
+    ("Delhi", 28.6139, 77.2090, 1),
+    ("Pune", 18.5204, 73.8567, 1),
+    ("Chennai", 13.0827, 80.2707, 1),
+    ("Hyderabad", 17.3850, 78.4867, 1),
+    ("Ahmedabad", 23.0225, 72.5714, 1),
+    ("Kolkata", 22.5726, 88.3639, 1),
+    ("Kochi", 9.9312, 76.2673, 1),
+    ("Coimbatore", 11.0168, 76.9558, 1),
+]
+
+_LUMA_DISCOVER_SLUGS: list[tuple[str, int, bool]] = [
+    # (slug, max_pages, is_global_topic)
+    ("new-delhi", 1, False),
+    ("bengaluru", 1, False),
+    ("ai", 2, True),
+    ("tech", 1, True),
+    ("crypto", 1, True),
+]
+
+
+def _fetch_luma_paginated(base_params: dict[str, Any], max_pages: int = 1) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for _ in range(max_pages):
+        params = dict(base_params)
+        if cursor:
+            params["pagination_cursor"] = cursor
+        url = "https://api2.luma.com/discover/get-paginated-events?" + urllib.parse.urlencode(params)
+        payload = _http_get_json(url, timeout=12.0)
+        page_entries = (payload or {}).get("entries") or []
+        if not isinstance(page_entries, list) or not page_entries:
+            break
+        entries.extend(page_entries)
+        if not payload.get("has_more") or not payload.get("next_cursor"):
+            break
+        cursor = str(payload["next_cursor"])
+    return entries
+
+
+def _fetch_luma_ssr_entries(slug: str) -> list[dict[str, Any]]:
+    raw_html = _http_get_text(f"https://luma.com/{slug}", timeout=12.0)
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw_html, re.DOTALL)
+    if not m:
+        return []
+    data = json.loads(m.group(1))
+    return (
+        data.get("props", {})
+        .get("pageProps", {})
+        .get("initialData", {})
+        .get("data", {})
+        .get("events", [])
+    ) or []
 
 
 def collect_luma(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
-    cities = ["bangalore", "mumbai", "delhi", "hyderabad", "pune", "chennai"]
-    seen_ids: set[str] = set()
-    events: list[dict[str, Any]] = []
+    batches: list[tuple[str, list[dict[str, Any]], bool, bool]] = []
+    # (fallback_city, entries, is_global_topic, is_custom_calendar)
 
-    for slug in cities:
-        url = f"https://luma.com/{slug}"
+    # 1. India geo hubs via api2 paginated discover
+    for hub_name, lat, lng, pages in _LUMA_INDIA_HUBS:
         try:
-            raw_html = _http_get_text(url, timeout=12.0)
-            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw_html, re.DOTALL)
-            if not m:
-                continue
-            data = json.loads(m.group(1))
-            entries = (
-                data.get("props", {})
-                .get("pageProps", {})
-                .get("initialData", {})
-                .get("data", {})
-                .get("events", [])
+            entries = _fetch_luma_paginated(
+                {"latitude": lat, "longitude": lng, "pagination_limit": 50},
+                max_pages=pages,
             )
+            batches.append((hub_name, entries, False, False))
         except Exception as exc:
-            logger.warning("Luma/%s failed: %s", slug, exc)
-            continue
+            logger.warning("Luma geo/%s failed: %s", hub_name, exc)
+            if hub_name in ("Bengaluru", "Mumbai"):
+                try:
+                    fb_slug = "bangalore" if hub_name == "Bengaluru" else "mumbai"
+                    batches.append((hub_name, _fetch_luma_ssr_entries(fb_slug), False, False))
+                except Exception:
+                    pass
 
+    # 2. Topic & city slug feeds via api2 paginated discover
+    for slug, pages, is_global in _LUMA_DISCOVER_SLUGS:
+        try:
+            entries = _fetch_luma_paginated({"slug": slug, "pagination_limit": 50}, max_pages=pages)
+            fallback = "" if is_global else slug.replace("-", " ").title()
+            batches.append((fallback, entries, is_global, False))
+        except Exception as exc:
+            logger.warning("Luma slug/%s failed: %s", slug, exc)
+
+    # 3. Optional user-supplied standalone community calendars (comma-separated slugs)
+    extra_raw = os.environ.get("EVENTSCOUT_LUMA_CALENDARS", "").strip()
+    if extra_raw:
+        for raw_slug in extra_raw.split(","):
+            cslug = raw_slug.strip().strip("/").removeprefix("https://luma.com/").removeprefix("http://luma.com/")
+            if not cslug:
+                continue
+            try:
+                batches.append(("", _fetch_luma_ssr_entries(cslug), False, True))
+            except Exception as exc:
+                logger.warning("Luma custom/%s failed: %s", cslug, exc)
+
+    seen_ids: set[str] = set()
+    seen_recurrences: set[str] = set()
+    events: list[dict[str, Any]] = []
+    global_inperson_kept = 0
+
+    # Collect candidates first and sort soonest-first so recurrence dedup keeps the next upcoming occurrence
+    flat: list[tuple[str, str, dict[str, Any], bool, bool]] = []
+    for fallback_city, entries, is_global, is_custom in batches:
         for entry in entries:
             ev = entry.get("event") or {}
-            eid = str(entry.get("api_id") or ev.get("api_id") or "")
-            if not eid or eid in seen_ids:
+            start_raw = str(ev.get("start_at") or entry.get("start_at") or "9999")
+            flat.append((start_raw, fallback_city, entry, is_global, is_custom))
+    flat.sort(key=lambda x: x[0])
+
+    for _, fallback_city, entry, is_global, is_custom in flat:
+        ev = entry.get("event") or {}
+        eid = str(entry.get("api_id") or ev.get("api_id") or "")
+        if not eid or eid in seen_ids:
+            continue
+        seen_ids.add(eid)
+
+        title = strip_html(ev.get("name") or "").strip()
+        if not title:
+            continue
+        hosts = entry.get("hosts") or []
+        organizer = strip_html((hosts[0] or {}).get("name") or "") if hosts and isinstance(hosts[0], dict) else ""
+        if not organizer:
+            cal = entry.get("calendar") or {}
+            organizer = strip_html(cal.get("name") or "Luma Community") if isinstance(cal, dict) else "Luma Community"
+        host_bio = strip_html((hosts[0] or {}).get("bio_short") or "") if hosts and isinstance(hosts[0], dict) else ""
+
+        # Filter out non-tech lifestyle mixers and retail trading classes from city calendars
+        if not is_custom and re.search(r"\b(?:option\s+selling|trading\s+breakouts|intraday|nifty|stock\s+market)\b", title, re.I):
+            continue
+        filter_hay = f"{title} {host_bio}"
+        if not is_custom and not _LUMA_TECH_RE.search(filter_hay):
+            continue
+
+        start_date = _parse_iso_date(ev.get("start_at") or entry.get("start_at"))
+        end_date = _parse_iso_date(ev.get("end_at"))
+        start_date, end_date, _ = _sanitize_dates(start_date, end_date, None)
+        if _is_expired(start_date, end_date, None):
+            continue
+
+        rec_id = str(ev.get("recurrence_id") or "").strip()
+        if rec_id:
+            if rec_id in seen_recurrences:
                 continue
-            seen_ids.add(eid)
+            seen_recurrences.add(rec_id)
 
-            title = strip_html(ev.get("name") or "").strip()
-            if not title:
+        loc_type = (ev.get("location_type") or "offline").lower()
+        mode = "online" if loc_type == "online" else "offline"
+        addr = ev.get("geo_address_info") or {}
+        city = strip_html(addr.get("city") or fallback_city).strip() if isinstance(addr, dict) else fallback_city
+        state = strip_html(addr.get("region") or "").strip() if isinstance(addr, dict) else ""
+        country = strip_html(addr.get("country") or ("" if is_global else "India")).strip() if isinstance(addr, dict) else ("" if is_global else "India")
+        venue = strip_html(addr.get("address") or "").strip() if isinstance(addr, dict) else ""
+
+        # For global topic feeds, keep all online events, all India events, and a concise cap of
+        # high-signal global in-person hackathons/conferences (avoiding random foreign networking dinners)
+        if is_global and mode != "online" and "india" not in country.lower():
+            low_t = title.lower()
+            is_flagship = any(k in low_t for k in ("hackathon", "buildathon", "conference", "summit", "agent"))
+            if not is_flagship or global_inperson_kept >= 12:
                 continue
-            hosts = entry.get("hosts") or []
-            organizer = strip_html((hosts[0] or {}).get("name") or "") if hosts and isinstance(hosts[0], dict) else "Luma Community"
-            host_bio = strip_html((hosts[0] or {}).get("bio_short") or "") if hosts and isinstance(hosts[0], dict) else ""
+            global_inperson_kept += 1
 
-            # Filter out non-tech lifestyle mixers from general city calendars
-            filter_hay = f"{title} {host_bio}".lower()
-            if not any(kw in filter_hay for kw in _LUMA_TECH_KEYWORDS):
-                continue
-
-            start_date = _parse_iso_date(ev.get("start_at") or entry.get("start_at"))
-            end_date = _parse_iso_date(ev.get("end_at"))
-            if _is_expired(start_date, end_date, None):
-                continue
-
-            loc_type = (ev.get("location_type") or "offline").lower()
-            mode = "online" if loc_type == "online" else "offline"
-            addr = ev.get("geo_address_info") or {}
-            city = strip_html(addr.get("city") or slug.title()).strip() if isinstance(addr, dict) else slug.title()
-            state = strip_html(addr.get("region") or "").strip() if isinstance(addr, dict) else ""
-            country = strip_html(addr.get("country") or "India").strip() if isinstance(addr, dict) else "India"
-            venue = strip_html(addr.get("address") or "").strip() if isinstance(addr, dict) else ""
-
-            coord = ev.get("coordinate") or {}
-            lat: float | None = None
-            lng: float | None = None
-            prec = "online" if mode == "online" else "none"
-            if isinstance(coord, dict) and coord.get("latitude") is not None and coord.get("longitude") is not None:
-                try:
-                    lat = float(coord["latitude"])
-                    lng = float(coord["longitude"])
-                    prec = "venue"
-                except (ValueError, TypeError):
-                    lat, lng = None, None
-            if lat is None and mode != "online":
-                lat, lng, prec = resolve_event_coordinates(
-                    venue=venue,
-                    city=city,
-                    state=state,
-                    country=country,
-                    raw_location=f"{venue} {city} {state} {country}",
-                    mode=mode,
-                    conn=conn,
-                    allow_remote=geocode_budget[0] > 0,
-                    budget=geocode_budget,
-                )
-
-            location_display = _safe_location_display(venue, city, state, country, mode)
-            date_display = _format_date_range(start_date, end_date)
-            ev_slug = (ev.get("url") or "").strip()
-            event_url = ev_slug if ev_slug.startswith("http") else (f"https://luma.com/{ev_slug}" if ev_slug else url)
-
-            tinfo = entry.get("ticket_info") or {}
-            is_paid = None
-            if isinstance(tinfo, dict) and tinfo.get("is_free") is not None:
-                is_paid = not bool(tinfo["is_free"])
-            guest_count = entry.get("guest_count")
+        coord = ev.get("coordinate") or {}
+        lat: float | None = None
+        lng: float | None = None
+        prec = "online" if mode == "online" else "none"
+        if isinstance(coord, dict) and coord.get("latitude") is not None and coord.get("longitude") is not None:
             try:
-                guest_count = int(guest_count) if guest_count is not None else None
+                lat = float(coord["latitude"])
+                lng = float(coord["longitude"])
+                prec = "venue"
             except (ValueError, TypeError):
-                guest_count = None
-
-            category = classify_category(title, default="workshop", desc=host_bio)
-            raw_desc = f"{title} hosted by {organizer} in {location_display}."
-            if host_bio:
-                raw_desc += f" {host_bio}"
-
-            summary = build_summary(
-                title=title,
-                category=category,
+                lat, lng = None, None
+        if lat is None and mode != "online":
+            lat, lng, prec = resolve_event_coordinates(
+                venue=venue,
+                city=city,
+                state=state,
+                country=country,
+                raw_location=f"{venue} {city} {state} {country}",
                 mode=mode,
-                raw_text=raw_desc,
-                organizer=organizer,
-                location_display=location_display,
-                date_display=date_display,
+                conn=conn,
+                allow_remote=geocode_budget[0] > 0,
+                budget=geocode_budget,
             )
-            highlights = build_highlights(
-                mode=mode,
-                date_display=date_display,
-                is_paid=is_paid,
-                registrations_count=guest_count,
-                themes=["Luma", city],
-            )
-            events.append(
-                {
-                    "external_key": f"luma:{eid}",
-                    "fingerprint": _make_fingerprint(title, city if mode != "online" else "online"),
-                    "source": "luma",
-                    "title": title,
-                    "category": category,
-                    "mode": mode,
-                    "summary": summary,
-                    "raw_description": raw_desc[:1200],
-                    "highlights": highlights,
-                    "organizer": organizer,
-                    "venue": venue[:160],
-                    "city": city,
-                    "state": state,
-                    "country": country,
-                    "location_display": location_display,
-                    "latitude": lat,
-                    "longitude": lng,
-                    "geo_precision": prec,
-                    "start_date": start_date,
-                    "end_date": end_date,
-                    "deadline_date": start_date,
-                    "date_display": date_display,
-                    "prize_text": "",
-                    "team_size": "",
-                    "is_paid": is_paid,
-                    "registrations_count": guest_count,
-                    "themes": ["Tech Community", city],
-                    "eligibility": [],
-                    "url": event_url,
-                    "image_url": ev.get("cover_url") or "",
-                }
-            )
+
+        location_display = "Online · Global" if mode == "online" else _safe_location_display(venue, city, state, country, mode)
+        date_display = _format_date_range(start_date, end_date)
+        ev_slug = (ev.get("url") or "").strip()
+        event_url = ev_slug if ev_slug.startswith("http") else (f"https://luma.com/{ev_slug}" if ev_slug else "https://luma.com/discover")
+
+        tinfo = entry.get("ticket_info") or {}
+        api_is_paid = None
+        if isinstance(tinfo, dict) and tinfo.get("is_free") is not None:
+            api_is_paid = not bool(tinfo["is_free"])
+        guest_count = entry.get("guest_count")
+        try:
+            guest_count = int(guest_count) if guest_count is not None else None
+        except (ValueError, TypeError):
+            guest_count = None
+
+        category = classify_category(title, default="workshop", desc=host_bio)
+        raw_desc = f"{title} hosted by {organizer} in {location_display}."
+        if host_bio:
+            raw_desc += f" {host_bio}"
+
+        is_paid, fee_note = _reconcile_fee_and_text(raw_desc, api_is_paid)
+        summary = build_summary(
+            title=title,
+            category=category,
+            mode=mode,
+            raw_text=raw_desc,
+            organizer=organizer,
+            location_display=location_display,
+            date_display=date_display,
+        )
+        themes = ["Tech Community"] + ([city] if city and mode != "online" else ["AI & Tech"])
+        highlights = build_highlights(
+            mode=mode,
+            date_display=date_display,
+            is_paid=is_paid,
+            fee_note=fee_note,
+            registrations_count=guest_count,
+            themes=["Luma"] + ([city] if city and mode != "online" else ["Global"]),
+        )
+        events.append(
+            {
+                "external_key": f"luma:{eid}",
+                "fingerprint": _make_fingerprint(title, city if mode != "online" else "online"),
+                "source": "luma",
+                "title": title,
+                "category": category,
+                "mode": mode,
+                "summary": summary,
+                "raw_description": raw_desc[:1200],
+                "highlights": highlights,
+                "organizer": organizer,
+                "venue": venue[:160],
+                "city": "" if mode == "online" else city,
+                "state": "" if mode == "online" else state,
+                "country": "" if mode == "online" else country,
+                "location_display": location_display,
+                "latitude": lat,
+                "longitude": lng,
+                "geo_precision": prec,
+                "start_date": start_date,
+                "end_date": end_date,
+                "deadline_date": start_date,
+                "date_display": date_display,
+                "prize_text": "",
+                "team_size": "",
+                "is_paid": is_paid,
+                "registrations_count": guest_count,
+                "themes": themes,
+                "eligibility": [],
+                "url": event_url,
+                "image_url": ev.get("cover_url") or "",
+            }
+        )
     return events
 
 
@@ -1899,7 +2005,7 @@ def _collect_bevy_source(
     geocode_budget: list[int],
     max_items: int = 30,
 ) -> list[dict[str, Any]]:
-    payload = _http_get_json(f"{api_url}?page_size=150&order_by=-start_date&status=Published", timeout=14.0)
+    payload = _http_get_json(f"{api_url}?page_size=200&order_by=-start_date&status=Published", timeout=14.0)
     results = (payload or {}).get("results") or []
     events: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -2029,7 +2135,7 @@ def collect_gdg(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
         default_cat="workshop",
         conn=conn,
         geocode_budget=geocode_budget,
-        max_items=28,
+        max_items=60,
     )
 
 

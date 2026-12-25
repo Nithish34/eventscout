@@ -8,7 +8,7 @@
 ## Key Features
 
 - **Autonomous Multi-Source Collection** ([`backend/collector.py`](backend/collector.py)):
-  - Polls **Unstop**, **Devfolio**, **Devpost**, **MLH** (2027 season), **HackerEarth**, **Luma** (India city calendars, tech-filtered with venue coordinates), **Dev.events** (India JSON-LD), **GDG** (Google Developer Groups Bevy API), **CNCF** (Cloud Native Computing Foundation Bevy API), **Codeforces** (upcoming contests), **WikiCFP** (up to 32 academic CFP detail pages fetched concurrently for exact deadlines), and **Confs.tech** (up to 6 global + all India events per topic).
+  - Polls **Unstop** (multi-page hackathons, workshops, conferences, CFPs, ideathons, coding & robotics), **Devfolio** (100% open + upcoming), **Devpost** (India + early-stopped open-only pagination), **MLH** (2027 season), **HackerEarth**, **Luma** (`api2.luma.com` paginated discover across 10 India geo hubs + `ai`/`tech`/`crypto`/`new-delhi` feeds, optional `EVENTSCOUT_LUMA_CALENDARS`, recurrence dedup & venue coordinates), **Dev.events** (India JSON-LD), **GDG** (up to 60 deduped chapters from latest 200), **CNCF**, **Codeforces** (all upcoming contests), **WikiCFP** (15/feed, up to 52 academic CFP detail pages fetched concurrently with 6 workers), and **Confs.tech** (all India + up to 15 global per topic).
   - Parses both date ranges and single-day Devpost events, prunes expired listings automatically, filters non-technical spam, and deduplicates across sources in SQLite.
 - **Nearest-Event Location Engine** ([`backend/geo.py`](backend/geo.py)):
   - Uses browser GPS, manual city/campus search (160+ built-in Indian & global hubs + cached OpenStreetMap Nominatim lookup), or optional approximate IP lookup.
