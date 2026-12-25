@@ -530,5 +530,71 @@ class TestFreshnessAndCaching(unittest.TestCase):
         self.assertNotIn("/static/app.js\n  Cache-Control: public, max-age=3600", headers)
 
 
+class TestDataAccuracyGuards(unittest.TestCase):
+    def test_reconcile_fee_catches_vertex_and_preserves_free(self):
+        from backend.collector import _reconcile_fee_and_text
+
+        vertex_desc = (
+            "Prizes and benefits\n\nPrize pool: ₹30,000\n\n"
+            "Registration fee\n\nSNMV students: ₹149\n\nStudents from other colleges: ₹199\n\nRegister"
+        )
+        paid, note = _reconcile_fee_and_text(vertex_desc, False)
+        self.assertTrue(paid)
+        self.assertEqual(note, "₹149–₹199")
+
+        paid2, note2 = _reconcile_fee_and_text("Entry Fee: ₹200 per team\nPrize Pool: ₹3,000", False)
+        self.assertTrue(paid2)
+        self.assertEqual(note2, "₹200 per team")
+
+        paid3, note3 = _reconcile_fee_and_text("You must pay the applicable registration fee.", False)
+        self.assertTrue(paid3)
+        self.assertEqual(note3, "See official page")
+
+        paid4, note4 = _reconcile_fee_and_text("Registration Fee: Free\nPrize Pool: ₹15,000", False)
+        self.assertFalse(paid4)
+        self.assertEqual(note4, "")
+
+    def test_extract_prize_and_mode_and_dates(self):
+        from backend.collector import (
+            _extract_prize_from_text,
+            _parse_iso_date,
+            _reconcile_mode,
+            _sanitize_dates,
+        )
+
+        self.assertEqual(_extract_prize_from_text("Prize pool: ₹30,000"), "₹30,000")
+        self.assertEqual(_extract_prize_from_text("Prize Pool: ₹1,500\n\nMode: Offline"), "₹1,500")
+        self.assertEqual(_extract_prize_from_text("PRIZE POOL WORTH ₹16 L"), "₹16 L")
+        self.assertEqual(_reconcile_mode("online", "Venue: CC Lab\nMode: Offline"), "offline")
+        self.assertEqual(_reconcile_mode("online", "Online Prelims + Offline Final Round"), "hybrid")
+        self.assertEqual(_reconcile_mode("offline", "Mode: Online\nDuration: 45 Minutes"), "online")
+        self.assertEqual(_parse_iso_date("2027-01-08T00:00:00+05:30"), "2027-01-08")
+        self.assertEqual(_sanitize_dates("2026-12-28", "2026-12-29", "2027-01-05"), ("2026-12-28", "2026-12-29", "2026-12-29"))
+
+    def test_summarizer_dotnet_spacing_and_highlights_format(self):
+        from backend.summarizer import build_highlights, build_summary
+
+        s = build_summary(
+            title=".NET Conf 2026 Amravati",
+            category="conference",
+            mode="offline",
+            raw_text=".NET conference in Amravati, India",
+            location_display="Amravati, India",
+        )
+        self.assertNotIn("..NET", s)
+
+        hl = build_highlights(
+            mode="offline",
+            deadline_date="2027-01-07",
+            prize_text="₹30,000",
+            is_paid=True,
+            fee_note="₹149–₹199",
+        )
+        self.assertIn("Fee: ₹149–₹199", hl)
+        self.assertIn("Deadline: Jan 07, 2027", hl)
+        self.assertIn("Prize: ₹30,000", hl)
+        self.assertNotIn("Free registration", hl)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

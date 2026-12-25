@@ -86,12 +86,171 @@ def _parse_iso_date(value: str | None) -> str | None:
         if s.endswith("Z"):
             s = s[:-1] + "+00:00"
         dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc).date().isoformat()
+        # Preserve the event's own local calendar date when an explicit timezone offset
+        # (e.g. +05:30 IST) is supplied, instead of shifting midnight events back 1 day in UTC.
+        return dt.date().isoformat()
     except Exception:
         m = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
         return m.group(1) if m else None
+
+
+def _sanitize_dates(
+    start_date: str | None,
+    end_date: str | None,
+    deadline_date: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Ensure date ordering is internally consistent (never start > end or deadline > end)."""
+    s = start_date[:10] if start_date else None
+    e = end_date[:10] if end_date else None
+    d = deadline_date[:10] if deadline_date else None
+    if s and e and s > e:
+        s, e = e, s
+    if d and e and d > e:
+        d = e
+    return s, e, d
+
+
+_PAID_FEE_AMOUNT_RE = re.compile(
+    r"(?:registration|entry|participation|ticket|event)?\s*fees?\s*(?:is|of|:|-|–|\n|\r)+\s*"
+    r"(?:[^\n₹$]{0,55}?)?"
+    r"((?:₹|rs\.?|inr|\$|usd|eur|€|£)\s*[\d,]+(?:\.\d+)?(?:\s*/-|\s*per\s+(?:team|head|person|member|student|participant))?)",
+    re.I,
+)
+_PAID_MUST_PAY_RE = re.compile(
+    r"\b(?:must\s+pay\s+(?:the\s+)?(?:applicable\s+)?registration\s+fee|"
+    r"paid\s+(?:registration|entry|event|ticket)|"
+    r"non[- ]refundable\s+(?:registration\s+)?fee)\b",
+    re.I,
+)
+_EXPLICIT_FREE_RE = re.compile(
+    r"\b(?:no\s+registration\s+fee|zero\s+registration\s+fee|zero\s+registration\s+fees|"
+    r"free\s+registration|registration\s+(?:is\s+)?free|"
+    r"(?:registration|entry|participation)\s+fee\s*[:\-–]\s*(?:free|nil|none|0\b|₹\s*0\b|rs\.?\s*0\b|inr\s*0\b)|"
+    r"free\s+of\s+cost|no\s+entry\s+fee|free\s+entry|cost\s*[:\-–]\s*free)\b",
+    re.I,
+)
+
+
+def _reconcile_fee_and_text(raw_text: str | None, api_is_paid: bool | None) -> tuple[bool | None, str]:
+    """Cross-check API fee metadata against the event description to catch misleading 'Free' flags.
+
+    Returns (is_paid, fee_note) where fee_note is a short verified string (e.g. '₹149–₹199',
+    '₹200 per team', or '') used for display when is_paid is True.
+    """
+    text = raw_text or ""
+    if not text:
+        return api_is_paid, ""
+
+    # Detect explicit paid fee amounts inside a registration/entry/ticket fee section
+    amounts: list[str] = []
+    for m in _PAID_FEE_AMOUNT_RE.finditer(text):
+        snippet = m.group(0)
+        amt = re.sub(r"\s+", " ", m.group(1)).strip()
+        # Reject zero amounts and prize/stipend/internship contexts
+        if re.search(r"^(?:₹|rs\.?|inr|\$|usd|eur|€|£)\s*0(?:\.0+)?(?:\b|/-)", amt, re.I):
+            continue
+        ctx_start = max(0, m.start() - 20)
+        ctx_end = min(len(text), m.end() + 40)
+        ctx = text[ctx_start:ctx_end]
+        if re.search(r"\b(?:prize\s*pool|cash\s+prize|stipend|grant|refund(?:ed|able)?|waived|free\s+internship)\b", snippet, re.I):
+            # Still allow if there is a separate "registration fee" header right before the amount
+            if not re.search(r"registration\s+fee|entry\s+fee|ticket\s+price", snippet, re.I):
+                continue
+        if re.search(r"\b(?:free|nil|none|waived)\b", snippet[:45], re.I) and not re.search(r"(?:registration|entry|ticket)\s+fee", snippet, re.I):
+            continue
+        if re.search(r"\b(?:prize|award)\b", ctx, re.I) and not re.search(r"(?:fee|entry|ticket|per\s+team|per\s+head|per\s+person|student)", snippet, re.I):
+            continue
+        # Normalize ₹ spacing cleanly
+        amt = re.sub(r"^(?:Rs\.?|INR)\s*", "₹", amt, flags=re.I)
+        amt = re.sub(r"₹\s+", "₹", amt)
+        if amt not in amounts:
+            amounts.append(amt)
+
+    # Also catch tiered student/other-college lines directly beneath "Registration fee" heading
+    tier_block = re.search(r"(?:registration|entry|participation)\s+fee[s]?\s*[:\-–]?\s*\n(.{0,220})", text, re.I | re.S)
+    if tier_block:
+        seg = tier_block.group(1)
+        # Stop at next unrelated heading like "Prize", "Register", "Contact"
+        seg = re.split(r"\n\s*(?:prize|register|contact|rules|schedule|about|note\s*:)\b", seg, flags=re.I)[0]
+        for am in re.finditer(r"(?:₹|rs\.?|inr|\$)\s*[1-9][\d,]*(?:\.\d+)?(?:\s*per\s+(?:team|head|person|member|student|participant))?", seg, re.I):
+            val = re.sub(r"^(?:Rs\.?|INR)\s*", "₹", am.group(0), flags=re.I)
+            val = re.sub(r"₹\s+", "₹", re.sub(r"\s+", " ", val)).strip()
+            if val not in amounts:
+                amounts.append(val)
+
+    # Also catch standalone "Fee: ₹2,500 per team"
+    for m in re.finditer(r"\bfee\s*[:\-–]\s*((?:₹|rs\.?|inr|\$)\s*[1-9][\d,]*(?:\s*per\s+(?:team|head|person|member|student|participant))?)", text, re.I):
+        val = re.sub(r"^(?:Rs\.?|INR)\s*", "₹", m.group(1), flags=re.I)
+        val = re.sub(r"₹\s+", "₹", re.sub(r"\s+", " ", val)).strip()
+        if val not in amounts:
+            amounts.append(val)
+
+    if amounts:
+        if len(amounts) == 1:
+            return True, amounts[0]
+        # Clean concise range for tiered fees (e.g. "₹149–₹199")
+        return True, f"{amounts[0]}–{amounts[1]}"
+
+    if _PAID_MUST_PAY_RE.search(text):
+        return True, "See official page"
+
+    if _EXPLICIT_FREE_RE.search(text):
+        return False, ""
+
+    return api_is_paid, ""
+
+
+_TEXT_PRIZE_RE = re.compile(
+    r"(?:prize[ \t]*(?:pool|money|worth)|cash[ \t]+prizes?|total[ \t]+prize[ \t]+pool)[ \t]*"
+    r"(?:of|is|:|-|–|worth|up[ \t]+to)?[ \t]*"
+    r"((?:₹|rs\.?|inr|\$|usd|eur|€|£)[ \t]*[\d,]+(?:\.\d+)?(?:[ \t]*(?:k|l|lakh|lakhs|cr|crore|m|million)\b)?)",
+    re.I,
+)
+
+
+def _extract_prize_from_text(raw_text: str | None) -> str:
+    """Fallback prize pool extractor when an event API omits structured prize metadata."""
+    if not raw_text:
+        return ""
+    m = _TEXT_PRIZE_RE.search(raw_text)
+    if not m:
+        return ""
+    val = re.sub(r"\s+", " ", m.group(1)).strip()
+    val = re.sub(r"^(?:Rs\.?|INR)\s*", "₹", val, flags=re.I)
+    val = re.sub(r"₹\s+", "₹", val)
+    val = re.sub(r"\s+L$", " L", val)
+    return val
+
+
+def _reconcile_mode(mode: str, raw_text: str | None) -> str:
+    """Fix obvious API mode contradictions against explicit Mode/Venue statements in the description."""
+    text = raw_text or ""
+    if not text:
+        return mode
+
+    has_offline_final = bool(
+        re.search(r"\b(?:offline\s+final|in[- ]person\s+final|on[- ]?campus\s+final|final\s+round.*(?:offline|in[- ]person))\b", text, re.I)
+    )
+    if mode == "online":
+        if has_offline_final:
+            return "hybrid"
+        if re.search(r"\bmode\s*[:\-–]\s*offline\b", text, re.I) and not re.search(r"\bmode\s*[:\-–]\s*online\b", text, re.I):
+            return "offline"
+        if re.search(r"\bmode\s*[:\-–]\s*hybrid\b", text, re.I):
+            return "hybrid"
+        if re.search(r"\bvenue\s*[:\-–]\s*[A-Za-z0-9][^\n]{5,}", text, re.I) and not re.search(
+            r"\b(?:mode\s*[:\-–]\s*(?:online|virtual)|venue\s*[:\-–]\s*(?:online|virtual|zoom|google\s+meet|discord|unstop))",
+            text,
+            re.I,
+        ):
+            # Physical venue stated on an "online" listing -> hybrid if it mentions online round, else offline
+            if re.search(r"\b(?:online\s+round|online\s+submission|online\s+prelim|online\s+quiz|virtual\s+round)\b", text, re.I):
+                return "hybrid"
+            return "offline"
+    elif mode == "offline":
+        if re.search(r"\bmode\s*[:\-–]\s*online\b", text, re.I) and not has_offline_final and not re.search(r"\bmode\s*[:\-–]\s*offline\b", text, re.I):
+            return "online"
+    return mode
 
 
 def _parse_human_date(text: str | None) -> str | None:
@@ -190,12 +349,18 @@ def _format_inr_or_prize(prizes: Any) -> str:
                 has_cert = True
             name = p.get("name") or p.get("others")
             if isinstance(name, str) and name.strip():
-                labels.append(strip_html(name.strip()))
+                cleaned_lbl = strip_html(name.strip())
+                if cleaned_lbl.lower() not in ("winner", "winners", "1st", "first", "tba", "tbd", "none", "n/a", "nil"):
+                    labels.append(cleaned_lbl)
         if total_cash > 0:
             if total_cash >= 1000:
                 return f"{currency}{int(total_cash):,}"
             return f"{currency}{int(total_cash)}"
         if labels:
+            # If the label itself contains a clear currency amount, show it concisely
+            amt_m = re.search(r"(?:₹|rs\.?|inr|\$)\s*[\d,]+(?:\.\d+)?(?:[ \t]*(?:k|l|lakh|lakhs|cr|crore|m|million)\b)?", labels[0], re.I)
+            if amt_m:
+                return re.sub(r"^(?:Rs\.?|INR)\s*", "₹", amt_m.group(0), flags=re.I).replace("₹ ", "₹")
             return labels[0][:40]
         if has_cert:
             return "Certificates & perks"
@@ -266,6 +431,17 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             clean_desc = strip_html(raw_details)
             region = (item.get("region") or "online").lower()
             mode = region if region in ("offline", "hybrid", "online") else "online"
+            mode = _reconcile_mode(mode, clean_desc)
+
+            # Filter out obvious non-technical listings (study-abroad fairs, MBA games, finance equity research, quizzes)
+            title_low = title.lower()
+            if re.search(
+                r"\b(?:master'?s\s+fair|study\s+abroad|the\s+best\s+manager|equity\s+research|"
+                r"research\s+quiz|fashion\s+show|dance\s+competition|singing\s+competition|poetry|"
+                r"mun|model\s+united\s+nations)\b",
+                title_low,
+            ):
+                continue
 
             addr = item.get("address_with_country_logo") or {}
             venue = strip_html(addr.get("address") or "").strip() if isinstance(addr, dict) else ""
@@ -281,11 +457,6 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 elif isinstance(first_loc, dict):
                     city = strip_html(first_loc.get("city") or first_loc.get("name") or "")
 
-            # If offline/hybrid says India via country code but lacks city, keep country
-            if mode == "online" and city:
-                # Some online listings attach organizer city — treat mode as online without pin clutter
-                pass
-
             org_obj = item.get("organisation") or {}
             organizer = strip_html(org_obj.get("name") or "") if isinstance(org_obj, dict) else ""
 
@@ -293,6 +464,7 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             start_date = _parse_iso_date(item.get("start_date"))
             end_date = _parse_iso_date(item.get("end_date"))
             deadline_date = _parse_iso_date(regn.get("end_regn_dt") if isinstance(regn, dict) else None) or end_date
+            start_date, end_date, deadline_date = _sanitize_dates(start_date, end_date, deadline_date)
             if _is_expired(start_date, end_date, deadline_date):
                 continue
 
@@ -403,15 +575,18 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                     allow_remote=allow_remote,
                     budget=geocode_budget,
                 )
+                if not city and not venue and prec == "city":
+                    prec = "country"
                 if allow_remote and prec == "city" and city:
                     # Only decrement roughly for non-dictionary hits handled inside cache
                     pass
 
             location_display = _safe_location_display(venue, city, state, country, mode)
-            prize_text = _format_inr_or_prize(item.get("prizes"))
-            is_paid = None
+            prize_text = _format_inr_or_prize(item.get("prizes")) or _extract_prize_from_text(clean_desc)
+            api_is_paid = None
             if item.get("isPaid") is not None:
-                is_paid = bool(item.get("isPaid"))
+                api_is_paid = bool(item.get("isPaid"))
+            is_paid, fee_note = _reconcile_fee_and_text(clean_desc, api_is_paid)
             reg_count = item.get("registerCount")
             try:
                 reg_count = int(reg_count) if reg_count is not None else None
@@ -450,6 +625,7 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 prize_text=prize_text,
                 team_size=team_size,
                 is_paid=is_paid,
+                fee_note=fee_note,
                 eligibility=eligibility,
                 themes=themes,
                 registrations_count=reg_count,
@@ -564,7 +740,10 @@ def collect_devfolio(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             elif team_max:
                 team_size = f"Up to {team_max} members"
 
-            prize_text = _format_inr_or_prize(s.get("prizes"))
+            prize_text = _format_inr_or_prize(s.get("prizes")) or _extract_prize_from_text(raw_text)
+            mode = _reconcile_mode(mode, raw_text)
+            is_paid, fee_note = _reconcile_fee_and_text(raw_text, None)
+            start_date, end_date, _ = _sanitize_dates(start_date, end_date, None)
             reg_count = s.get("participants_count")
             try:
                 reg_count = int(reg_count) if reg_count is not None else None
@@ -616,6 +795,8 @@ def collect_devfolio(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 date_display=date_display,
                 prize_text=prize_text,
                 team_size=team_size,
+                is_paid=is_paid,
+                fee_note=fee_note,
                 themes=themes,
                 registrations_count=reg_count,
             )
@@ -646,7 +827,7 @@ def collect_devfolio(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                     "date_display": date_display,
                     "prize_text": prize_text,
                     "team_size": team_size,
-                    "is_paid": False,
+                    "is_paid": is_paid,
                     "registrations_count": reg_count,
                     "themes": themes[:6],
                     "url": f"https://{slug}.devfolio.co",
@@ -1795,10 +1976,12 @@ def _collect_bevy_source(
             date_display=date_display,
             themes=[default_org],
         )
+        is_paid, fee_note = _reconcile_fee_and_text(raw_desc, None)
         highlights = build_highlights(
             mode=mode,
             date_display=date_display,
-            is_paid=False,
+            is_paid=is_paid,
+            fee_note=fee_note,
             themes=[default_org],
         )
         events.append(
@@ -1827,7 +2010,7 @@ def _collect_bevy_source(
                 "date_display": date_display,
                 "prize_text": "",
                 "team_size": "",
-                "is_paid": False,
+                "is_paid": is_paid,
                 "registrations_count": None,
                 "themes": [default_org],
                 "eligibility": [],

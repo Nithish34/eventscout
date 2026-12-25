@@ -109,6 +109,9 @@ def _split_sentences(text: str) -> list[str]:
         line = _BULLET_PREFIX_RE.sub("", line).strip()
         line = _URL_RE.sub("", line).strip()
         line = _WS_RE.sub(" ", line)
+        # Fix missing space after stripped HTML tags (e.g. "2026Join", "word—an")
+        line = re.sub(r"([a-z0-9])([A-Z][a-z]{2,})", r"\1 \2", line)
+        line = re.sub(r"([A-Za-z0-9])\s*—\s*([A-Za-z0-9])", r"\1 — \2", line)
         if not line or _BOILERPLATE_RE.match(line):
             continue
         # Skip lines that are pure headings or separators
@@ -120,7 +123,7 @@ def _split_sentences(text: str) -> list[str]:
             line,
         )
         for p in parts:
-            p = p.strip(" -–—:;,|")
+            p = p.strip(" -–—:;,|▪•★☆✦▸►◆●")
             if len(p) >= 28:
                 sentences.append(p)
     return sentences
@@ -140,12 +143,16 @@ def _score_sentence(sentence: str, idx: int, title_tokens: set[str]) -> float:
 
     # Prefer crisp medium-length sentences
     length = len(sentence)
-    if 60 <= length <= 210:
+    if 60 <= length <= 250:
         score += 1.5
-    elif 40 <= length < 60 or 210 < length <= 280:
+    elif 40 <= length < 60 or 250 < length <= 310:
         score += 0.6
-    elif length > 320:
+    elif length > 340:
         score -= 1.0
+
+    # Penalize emoji/separator-heavy track lists (e.g. "🏛️ GovTech · 🤖 Robotics · 🧠 AI")
+    if sentence.count("·") >= 3 or len(re.findall(r"[\U0001F300-\U0001FAFF]", sentence)) >= 2:
+        score -= 6.0
 
     for term, weight in _SIGNAL_TERMS.items():
         if term in low:
@@ -176,6 +183,8 @@ def _score_sentence(sentence: str, idx: int, title_tokens: set[str]) -> float:
             "strictly prohibited",
             "including, but not limited to.",
             "not limited to:",
+            "hi, i'm ",
+            "about the organizer",
         )
     ):
         score -= 10.0
@@ -199,12 +208,28 @@ def _ensure_period(text: str) -> str:
     return t
 
 
-def _trim_sentence(sentence: str, max_len: int = 230) -> str:
+def _trim_sentence(sentence: str, max_len: int = 300) -> str:
     s = _WS_RE.sub(" ", sentence).strip()
     if len(s) <= max_len:
         return _ensure_period(s)
-    cut = s[:max_len].rsplit(" ", 1)[0].rstrip(",;:-–— ")
+    # Prefer cutting cleanly at a natural clause boundary before falling back to word boundary
+    window = s[:max_len]
+    clause_cut = max(window.rfind("; "), window.rfind(": "), window.rfind(" — "))
+    if clause_cut >= int(max_len * 0.55):
+        return _ensure_period(window[:clause_cut].rstrip(",;:-–— "))
+    cut = window.rsplit(" ", 1)[0].rstrip(",;:-–— ")
     return cut + "…"
+
+
+def _format_deadline_label(iso_date: str | None) -> str:
+    if not iso_date:
+        return ""
+    raw = str(iso_date)[:10]
+    try:
+        from datetime import datetime as _dt
+        return _dt.strptime(raw, "%Y-%m-%d").strftime("%b %d, %Y")
+    except Exception:
+        return raw
 
 
 def build_summary(
@@ -220,7 +245,7 @@ def build_summary(
     prize_text: str = "",
     team_size: str = "",
     themes: list[str] | None = None,
-    max_chars: int = 330,
+    max_chars: int = 380,
 ) -> str:
     """Produce a clear, grounded 2-3 sentence summary for every event."""
     clean = strip_html(raw_text)
@@ -241,7 +266,7 @@ def build_summary(
             if norm in seen_norm:
                 continue
             seen_norm.add(norm)
-            trimmed = _trim_sentence(sent, max_len=210)
+            trimmed = _trim_sentence(sent, max_len=290)
             if total_len + len(trimmed) > max_chars and selected:
                 break
             selected.append((idx, trimmed))
@@ -276,7 +301,7 @@ def build_summary(
         if date_display:
             extras.append(f"Scheduled for {date_display}.")
         elif deadline_date:
-            extras.append(f"Submission deadline is {deadline_date[:10]}.")
+            extras.append(f"Submission deadline is {_format_deadline_label(deadline_date)}.")
         if prize_text:
             extras.append(f"Prize pool: {prize_text}.")
         if team_size:
@@ -288,11 +313,13 @@ def build_summary(
             summary = " ".join([lead] + extras[:2])
 
     final = _WS_RE.sub(" ", summary).strip()
-    final = re.sub(r"\s+([,.;:!?])", r"\1", final)
+    # Fix stray space before punctuation without collapsing ". .NET" into "..NET"
+    final = re.sub(r"\s+([,;:!?])", r"\1", final)
+    final = re.sub(r"(?<!\.)\s+\.(?!\w)", ".", final)
     final = re.sub(r"\(\s*\)", "", final)
     final = re.sub(r"\(\s+", "(", final)
     final = re.sub(r"\s+\)", ")", final)
-    final = final.replace(" .", ".").replace(" ,", ",")
+    final = final.replace(" ,", ",")
     final = re.sub(r"\s*\(\s*$", "", final).strip()
     return _WS_RE.sub(" ", final).strip()
 
@@ -305,6 +332,7 @@ def build_highlights(
     prize_text: str = "",
     team_size: str = "",
     is_paid: bool | None = None,
+    fee_note: str = "",
     eligibility: list[str] | None = None,
     themes: list[str] | None = None,
     registrations_count: int | None = None,
@@ -325,9 +353,9 @@ def build_highlights(
     if is_paid is False:
         facts.append("Free registration")
     elif is_paid is True:
-        facts.append("Paid registration")
+        facts.append(f"Fee: {fee_note}" if fee_note else "Paid registration")
     if deadline_date:
-        facts.append(f"Deadline: {deadline_date[:10]}")
+        facts.append(f"Deadline: {_format_deadline_label(deadline_date)}")
     elif date_display:
         facts.append(f"Dates: {date_display}")
     if registrations_count and registrations_count > 0:

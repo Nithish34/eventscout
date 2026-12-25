@@ -1477,9 +1477,22 @@
     $("detail-title").textContent = ev.title;
     $("detail-organizer").textContent = ev.organizer ? `Organized by ${ev.organizer}` : `Listed via ${srcName}`;
 
+    const formatIsoDate = (iso) => {
+      if (!iso) return "";
+      const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) return String(iso);
+      const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+      return dt.toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric", timeZone: "UTC" });
+    };
+
     const stripParts = [];
     if (ev.distance_km != null && ev.mode !== "online") {
-      stripParts.push(`${formatDistance(ev.distance_km, ev.geo_precision)} from ${state.location.label}`);
+      const distLabel = formatDistance(ev.distance_km, ev.geo_precision);
+      stripParts.push(
+        distLabel === "In your city"
+          ? `In your city · ${state.location.label}`
+          : `${distLabel} from ${state.location.label}`
+      );
     } else {
       stripParts.push("Online · Participate from anywhere");
     }
@@ -1492,15 +1505,23 @@
     $("detail-facts-section").hidden = facts.length === 0;
     $("detail-facts").innerHTML = facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("");
 
+    const feeHighlight = facts.find((f) => /^Fee:\s*/i.test(f));
     const dlRows = [];
     if (ev.location_display) dlRows.push(["Location", ev.location_display]);
     if (ev.venue && ev.venue !== ev.location_display) dlRows.push(["Venue", ev.venue]);
     if (ev.date_display) dlRows.push(["Dates", ev.date_display]);
-    if (ev.deadline_date) dlRows.push(["Deadline", ev.deadline_date.slice(0, 10)]);
+    if (ev.deadline_date) dlRows.push(["Deadline", formatIsoDate(ev.deadline_date)]);
+    if (ev.is_paid === true) {
+      dlRows.push(["Registration", feeHighlight ? feeHighlight.replace(/^Fee:\s*/i, "") : "Paid (check source)"]);
+    } else if (ev.is_paid === false) {
+      dlRows.push(["Registration", "Free"]);
+    }
     if (ev.prize_text) dlRows.push(["Prize Pool", ev.prize_text]);
     if (ev.team_size) dlRows.push(["Team Size", ev.team_size]);
     if (ev.registrations_count > 0) dlRows.push(["Registrations", ev.registrations_count.toLocaleString()]);
-    if (ev.geo_precision === "country") dlRows.push(["Distance Note", "Estimated from country centroid"]);
+    if (ev.geo_precision === "country") {
+      dlRows.push(["Location Note", "Approximate country-level pin — verify exact venue on original page"]);
+    }
     dlRows.push(["Collected", relativeTime(ev.updated_at || ev.collected_at)]);
     $("detail-meta-dl").innerHTML = dlRows
       .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
@@ -1516,7 +1537,13 @@
 
     $("detail-external-link").href = ev.url;
     const dirLink = $("detail-directions-link");
-    if (ev.latitude != null && ev.longitude != null && ev.mode !== "online") {
+    if (
+      ev.latitude != null &&
+      ev.longitude != null &&
+      ev.mode !== "online" &&
+      ev.location_display !== "Location TBA" &&
+      (ev.geo_precision === "venue" || ev.geo_precision === "city")
+    ) {
       dirLink.href = `https://www.google.com/maps/dir/?api=1&destination=${ev.latitude},${ev.longitude}`;
       dirLink.hidden = false;
     } else {
