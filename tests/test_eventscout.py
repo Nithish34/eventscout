@@ -514,12 +514,16 @@ class TestFreshnessAndCaching(unittest.TestCase):
         self.assertIn("reg.update()", app_js)
 
     def test_built_headers_revalidate_data_and_bundle(self):
-        from scripts.build_pages import DIST_DIR, export_static_data
+        from unittest.mock import patch
+        import scripts.build_pages as bp
 
-        headers_path = DIST_DIR / "_headers"
-        if not headers_path.exists():
-            export_static_data()
-        headers = headers_path.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as td:
+            tmp_dist = Path(td) / "dist"
+            tmp_data = Path(td) / "static_data"
+            with patch.object(bp, "DIST_DIR", tmp_dist), patch.object(bp, "STATIC_DATA_DIR", tmp_data):
+                bp.export_static_data()
+            headers = (tmp_dist / "_headers").read_text(encoding="utf-8")
+
         for route in ("/static/data/*.json", "/static/app.js", "/static/styles.css", "/index.html"):
             self.assertIn(route, headers)
         self.assertNotIn("max-age=300", headers)
