@@ -40,9 +40,14 @@ const DEFAULT_FILTERS = {
   category: "all",
   mode: "all",
   source: "all",
+  country: "all",
   fee: "all",
   team: "all",
+  dateWindow: "all",
+  dateFrom: "",
+  dateTo: "",
   closingSoon: false,
+  hasPrize: false,
   q: "",
   sort: "nearest",
   radius: "",
@@ -92,6 +97,8 @@ export default function App() {
   const [dataMode, setDataMode] = useState(null); // null | "api" | "static"
   const [location, setLocation] = useState(initialHydration.location);
   const [filters, setFilters] = useState(initialHydration.filters);
+  const [mapBounds, setMapBounds] = useState(initialHydration.mapBounds || null);
+  const [highlightedEventId, setHighlightedEventId] = useState(null);
   const [view, setView] = useState(initialHydration.view);
   const [savedIds, setSavedIds] = useState(() => loadSavedIds());
   const [savedOnly, setSavedOnly] = useState(false);
@@ -105,6 +112,9 @@ export default function App() {
     nearest_event: null,
     nearest_is_filtered: false,
     counts_by_category: { all: 0 },
+    counts_by_country: {},
+    counts_by_source: {},
+    counts_by_mode: { all: 0, offline: 0, hybrid: 0, online: 0 },
   });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -300,19 +310,22 @@ export default function App() {
     };
   }, [initialHydration.hasPresetLocation, requestBrowserGps]);
 
-  // Live API mode: fetch filtered events whenever location or filters change
+  // Live API mode: fetch filtered events whenever location, filters, or map bounds change
   useEffect(() => {
     if (dataMode !== "api") return undefined;
     let cancelled = false;
     async function load() {
       try {
-        const data = await fetchApiEvents({ location, filters });
+        const data = await fetchApiEvents({ location, filters, mapBounds });
         if (cancelled) return;
         setApiFeed({
           events: data.events || EMPTY_EVENTS,
           nearest_event: data.nearest_event || null,
           nearest_is_filtered: Boolean(data.nearest_is_filtered),
           counts_by_category: data.counts_by_category || { all: 0 },
+          counts_by_country: data.counts_by_country || {},
+          counts_by_source: data.counts_by_source || {},
+          counts_by_mode: data.counts_by_mode || { all: 0, offline: 0, hybrid: 0, online: 0 },
         });
         setLoadError(null);
       } catch (err) {
@@ -325,19 +338,22 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [dataMode, location, filters]);
+  }, [dataMode, location, filters, mapBounds]);
 
   // Static mode: compute filtered feed & cross-filtered counts client-side
   const staticFeed = useMemo(() => {
     if (dataMode !== "static") return null;
-    return queryStaticEvents(staticRawEvents, location, filters);
-  }, [dataMode, staticRawEvents, location, filters]);
+    return queryStaticEvents(staticRawEvents, location, filters, mapBounds);
+  }, [dataMode, staticRawEvents, location, filters, mapBounds]);
 
   const activeFeed = dataMode === "static" ? staticFeed : apiFeed;
   const allMatchedEvents = activeFeed?.events || EMPTY_EVENTS;
   const nearestEvent = activeFeed?.nearest_event || null;
   const nearestIsFiltered = Boolean(activeFeed?.nearest_is_filtered);
   const countsByCategory = activeFeed?.counts_by_category || { all: 0 };
+  const countsByCountry = activeFeed?.counts_by_country || {};
+  const countsBySource = activeFeed?.counts_by_source || {};
+  const countsByMode = activeFeed?.counts_by_mode || { all: 0, offline: 0, hybrid: 0, online: 0 };
 
   const openEventDetail = useCallback(
     async (eventId) => {
@@ -388,8 +404,9 @@ export default function App() {
       view,
       location,
       activeDetailEventId: activeDetailEvent?.id ?? null,
+      mapBounds,
     });
-  }, [filters, view, location, activeDetailEvent]);
+  }, [filters, view, location, activeDetailEvent, mapBounds]);
 
   // Close open modals/drawers on Escape
   useEffect(() => {
@@ -429,7 +446,30 @@ export default function App() {
   );
 
   const handleChangeFilter = useCallback((key, value) => {
-    setFilters((prev) => ({ ...prev, [key]: value }));
+    setFilters((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === "dateWindow" && value !== "custom") {
+        next.dateFrom = "";
+        next.dateTo = "";
+      }
+      return next;
+    });
+    setVisibleLocal(24);
+    setVisibleOnline(12);
+  }, []);
+
+  const handleApplyPreset = useCallback((preset, isActive) => {
+    setFilters((prev) => {
+      const next = { ...prev };
+      Object.entries(preset.patch).forEach(([k, v]) => {
+        next[k] = isActive ? DEFAULT_FILTERS[k] : v;
+      });
+      if (next.dateWindow !== "custom") {
+        next.dateFrom = "";
+        next.dateTo = "";
+      }
+      return next;
+    });
     setVisibleLocal(24);
     setVisibleOnline(12);
   }, []);
@@ -437,21 +477,33 @@ export default function App() {
   const handleRemoveFilter = useCallback((key) => {
     if (key === "savedOnly") {
       setSavedOnly(false);
-      setVisibleLocal(24);
-      setVisibleOnline(12);
-      return;
+    } else if (key === "mapBounds") {
+      setMapBounds(null);
+    } else if (key === "dateRange") {
+      setFilters((prev) => ({ ...prev, dateFrom: "", dateTo: "", dateWindow: "all" }));
+    } else {
+      setFilters((prev) => ({ ...prev, [key]: DEFAULT_FILTERS[key] }));
     }
-    setFilters((prev) => ({ ...prev, [key]: DEFAULT_FILTERS[key] }));
     setVisibleLocal(24);
     setVisibleOnline(12);
   }, []);
 
   const handleResetFilters = useCallback(() => {
     setFilters(DEFAULT_FILTERS);
+    setMapBounds(null);
     setSavedOnly(false);
     setVisibleLocal(24);
     setVisibleOnline(12);
   }, []);
+
+  const handleCopyShareLink = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      showToast("Shareable filter link copied");
+    } catch {
+      showToast("Copy the URL from your browser address bar");
+    }
+  }, [showToast]);
 
   const pollUntilSyncDone = useCallback(() => {
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
@@ -583,19 +635,33 @@ export default function App() {
           events={allMatchedEvents}
           nearestEvent={nearestEvent}
           nearestIsFiltered={nearestIsFiltered}
+          radiusKm={filters.radius}
+          modeFilter={filters.mode}
+          savedIds={savedIds}
+          highlightedEventId={highlightedEventId}
           gpsBannerDismissed={gpsBannerDismissed}
           onUseGps={() => requestBrowserGps(false)}
           onDismissBanner={() => setGpsBannerDismissed(true)}
           onOpenEventDetail={openEventDetail}
+          onToggleSave={handleToggleSave}
+          onExpandMap={() => {
+            setView("map");
+            document.getElementById("results-summary")?.scrollIntoView({ behavior: "smooth" });
+          }}
         />
 
         <SearchAndFilters
           filters={filters}
           countsByCategory={countsByCategory}
+          countsByCountry={countsByCountry}
+          countsBySource={countsBySource}
+          countsByMode={countsByMode}
+          mapBounds={mapBounds}
           savedOnly={savedOnly}
           savedCount={savedIds.size}
           visibleCount={displayedEvents.length}
           onChangeFilter={handleChangeFilter}
+          onApplyPreset={handleApplyPreset}
           onToggleSavedOnly={() => {
             setSavedOnly((s) => !s);
             setVisibleLocal(24);
@@ -603,6 +669,7 @@ export default function App() {
           }}
           onRemoveFilter={handleRemoveFilter}
           onResetFilters={handleResetFilters}
+          onCopyShareLink={handleCopyShareLink}
         />
 
         <div className="results-bar">
@@ -638,9 +705,17 @@ export default function App() {
           location={location}
           events={allMatchedEvents}
           nearestEvent={nearestEvent}
+          activeCategory={filters.category}
+          radiusKm={filters.radius}
+          modeFilter={filters.mode}
           savedOnly={savedOnly}
           savedIds={savedIds}
+          mapBounds={mapBounds}
+          onSelectCategory={(cat) => handleChangeFilter("category", cat)}
+          onChangeMapBounds={setMapBounds}
+          onRequestGps={requestBrowserGps}
           onOpenEventDetail={openEventDetail}
+          onToggleSave={handleToggleSave}
         />
 
         <section
@@ -678,6 +753,7 @@ export default function App() {
                     isNearest={Boolean(nearestEvent && ev.id === nearestEvent.id)}
                     onToggleSave={handleToggleSave}
                     onOpenBrief={openEventDetail}
+                    onHoverEvent={setHighlightedEventId}
                   />
                 ))}
               </div>
@@ -717,6 +793,7 @@ export default function App() {
                     isNearest={Boolean(nearestEvent && ev.id === nearestEvent.id)}
                     onToggleSave={handleToggleSave}
                     onOpenBrief={openEventDetail}
+                    onHoverEvent={setHighlightedEventId}
                   />
                 ))}
               </div>

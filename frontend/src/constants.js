@@ -107,5 +107,81 @@ export const DEFAULT_LOCATION = {
 
 export const STORAGE_LOC_KEY = "eventscout_location_v1";
 export const STORAGE_SAVED_KEY = "eventscout_saved_v1";
+export const STORAGE_RECENT_SEARCHES_KEY = "eventscout_recent_searches_v1";
 export const REPO_ACTIONS_URL =
   "https://github.com/Nithish34/eventscout/actions/workflows/collect-events.yml";
+
+export const RADIUS_OPTIONS = [
+  { value: "", label: "Any Distance" },
+  { value: "10", label: "Within 10 km" },
+  { value: "25", label: "Within 25 km" },
+  { value: "50", label: "Within 50 km" },
+  { value: "100", label: "Within 100 km" },
+  { value: "250", label: "Within 250 km" },
+  { value: "600", label: "Within 600 km" },
+  { value: "1500", label: "Within 1,500 km" },
+];
+
+export const DATE_WINDOW_OPTIONS = [
+  { value: "all", label: "Any Date" },
+  { value: "today", label: "Today" },
+  { value: "week", label: "This Week (≤ 7d)" },
+  { value: "month", label: "This Month (≤ 30d)" },
+  { value: "quarter", label: "Next 90 Days" },
+  { value: "custom", label: "Custom Range…" },
+];
+
+export const FILTER_PRESETS = [
+  {
+    id: "free-local",
+    label: "Free In-Person",
+    patch: { mode: "offline", fee: "free", category: "all" },
+  },
+  {
+    id: "online-hacks",
+    label: "Online Hackathons",
+    patch: { category: "hackathon", mode: "online" },
+  },
+  {
+    id: "with-prizes",
+    label: "With Prizes",
+    patch: { hasPrize: true },
+  },
+  {
+    id: "this-week",
+    label: "This Week",
+    patch: { dateWindow: "week" },
+  },
+  {
+    id: "india-ctfs",
+    label: "CTFs",
+    patch: { category: "ctf", mode: "all" },
+  },
+  {
+    id: "paper-cfps",
+    label: "Paper CFPs",
+    patch: { category: "paper_presentation", mode: "all" },
+  },
+];
+
+export const BASEMAPS = {
+  light: {
+    label: "Light",
+    base: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    overlay:
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+    maxZoom: 16,
+  },
+  street: {
+    label: "Street",
+    base: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    overlay: null,
+    maxZoom: 19,
+  },
+  dark: {
+    label: "Dark",
+    base: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    overlay: null,
+    maxZoom: 19,
+  },
+};

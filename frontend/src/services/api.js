@@ -48,7 +48,7 @@ export async function fetchStaticStatus(forceReload = false) {
   return res.json();
 }
 
-export async function fetchApiEvents({ location, filters }) {
+export async function fetchApiEvents({ location, filters, mapBounds = null }) {
   const params = new URLSearchParams({
     lat: String(location.lat),
     lng: String(location.lng),
@@ -58,12 +58,25 @@ export async function fetchApiEvents({ location, filters }) {
     fee: filters.fee,
     team: filters.team,
     closing_soon: filters.closingSoon ? "true" : "false",
+    has_prize: filters.hasPrize ? "true" : "false",
     sort: filters.sort,
     include_online: "true",
     limit: "5000",
   });
+  if (filters.country && filters.country !== "all") params.set("country", filters.country);
   if (filters.q.trim()) params.set("q", filters.q.trim());
   if (filters.radius) params.set("max_distance_km", filters.radius);
+  if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+  if (filters.dateTo) params.set("date_to", filters.dateTo);
+  if (filters.dateWindow && !["all", "custom"].includes(filters.dateWindow)) {
+    params.set("date_window", filters.dateWindow);
+  }
+  if (mapBounds) {
+    params.set(
+      "bounds",
+      `${mapBounds.south.toFixed(4)},${mapBounds.west.toFixed(4)},${mapBounds.north.toFixed(4)},${mapBounds.east.toFixed(4)}`
+    );
+  }
   const res = await fetch(`/api/events?${params.toString()}`, {
     cache: "no-store",
   });

@@ -980,5 +980,110 @@ class TestV3Upgrades(unittest.TestCase):
             self.assertIn("new_event_ids", changes)
 
 
+class TestV4MapAndFilters(unittest.TestCase):
+    def test_date_window_and_bounds_helpers(self):
+        from datetime import date
+        from backend.main import _matches_bounds, _matches_date_window
+
+        today = date(2027, 1, 10)
+        ev_in_3d = {"deadline_date": "2027-01-13", "mode": "offline", "latitude": 13.08, "longitude": 80.27}
+        ev_in_20d = {"start_date": "2027-01-30", "mode": "offline", "latitude": 12.97, "longitude": 77.59}
+        ev_online = {"start_date": "2027-01-12", "mode": "online", "latitude": None, "longitude": None}
+
+        self.assertTrue(_matches_date_window(ev_in_3d, "week", "", "", today))
+        self.assertFalse(_matches_date_window(ev_in_20d, "week", "", "", today))
+        self.assertTrue(_matches_date_window(ev_in_20d, "month", "", "", today))
+        self.assertTrue(_matches_date_window(ev_in_20d, "custom", "2027-01-25", "2027-02-05", today))
+        self.assertFalse(_matches_date_window(ev_in_3d, "custom", "2027-01-25", "2027-02-05", today))
+
+        chennai_box = (12.8, 80.0, 13.3, 80.5)
+        self.assertTrue(_matches_bounds(ev_in_3d, chennai_box))
+        self.assertFalse(_matches_bounds(ev_in_20d, chennai_box))
+        self.assertFalse(_matches_bounds(ev_online, chennai_box))
+
+    def test_api_country_prize_and_bounds_filters(self):
+        from unittest.mock import patch
+        from backend import main as api_main
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "v4.db"
+            init_db(dbp)
+            conn = get_connection(dbp)
+            try:
+                upsert_event(
+                    conn,
+                    {
+                        "external_key": "t:in",
+                        "fingerprint": "chennaihack|chennai",
+                        "source": "unstop",
+                        "title": "Chennai Prize Hack",
+                        "category": "hackathon",
+                        "mode": "offline",
+                        "summary": "Build AI tools in Chennai.",
+                        "city": "Chennai",
+                        "state": "Tamil Nadu",
+                        "country": "India",
+                        "latitude": 13.08,
+                        "longitude": 80.27,
+                        "geo_precision": "city",
+                        "start_date": "2027-02-15",
+                        "prize_text": "₹50,000",
+                        "url": "https://example.com/in",
+                    },
+                )
+                upsert_event(
+                    conn,
+                    {
+                        "external_key": "t:us",
+                        "fingerprint": "sfconf|sanfrancisco",
+                        "source": "confs_tech",
+                        "title": "SF Tech Conf",
+                        "category": "conference",
+                        "mode": "offline",
+                        "summary": "Conference in SF.",
+                        "city": "San Francisco",
+                        "state": "CA",
+                        "country": "United States",
+                        "latitude": 37.77,
+                        "longitude": -122.41,
+                        "geo_precision": "city",
+                        "start_date": "2027-02-20",
+                        "prize_text": "",
+                        "url": "https://example.com/us",
+                    },
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with patch("backend.main.get_connection", side_effect=lambda: get_connection(dbp)):
+                res = api_main.list_events(
+                    lat=13.08,
+                    lng=80.27,
+                    category="all",
+                    mode="all",
+                    source="all",
+                    country="India",
+                    fee="all",
+                    team="all",
+                    date_window="all",
+                    date_from="",
+                    date_to="",
+                    bounds="12.5,79.8,13.5,80.6",
+                    closing_soon=False,
+                    has_prize=True,
+                    q="",
+                    sort="nearest",
+                    max_distance_km=None,
+                    include_online=True,
+                    limit=50,
+                    offset=0,
+                )
+                self.assertEqual(res["total"], 1)
+                self.assertEqual(res["events"][0]["title"], "Chennai Prize Hack")
+                self.assertEqual(res["counts_by_country"]["India"], 1)
+                self.assertEqual(res["counts_by_country"]["United States"], 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

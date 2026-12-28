@@ -224,6 +224,52 @@ def _is_closing_soon(ev: dict[str, Any], today_dt) -> bool:
         return False
 
 
+def _matches_date_window(ev: dict[str, Any], date_window: str, date_from: str, date_to: str, today_dt) -> bool:
+    if (not date_window or date_window == "all") and not date_from and not date_to:
+        return True
+    d = ev.get("deadline_date") or ev.get("start_date") or ev.get("end_date")
+    if not d:
+        return False
+    d_iso = str(d)[:10]
+    if date_from and d_iso < date_from:
+        return False
+    if date_to and d_iso > date_to:
+        return False
+    if date_from or date_to or date_window == "custom":
+        return True
+    try:
+        target = datetime.strptime(d_iso, "%Y-%m-%d").date()
+        delta = (target - today_dt).days
+    except ValueError:
+        return False
+    if delta < 0:
+        return False
+    if date_window == "today":
+        return delta == 0
+    if date_window == "week":
+        return delta <= 7
+    if date_window == "month":
+        return delta <= 30
+    if date_window == "quarter":
+        return delta <= 90
+    return True
+
+
+def _matches_bounds(ev: dict[str, Any], bounds_tuple: tuple[float, float, float, float] | None) -> bool:
+    if bounds_tuple is None:
+        return True
+    lat = ev.get("latitude")
+    lng = ev.get("longitude")
+    if lat is None or lng is None or ev.get("mode") == "online":
+        return False
+    south, west, north, east = bounds_tuple
+    if float(lat) < south or float(lat) > north:
+        return False
+    if west <= east:
+        return west <= float(lng) <= east
+    return float(lng) >= west or float(lng) <= east
+
+
 @app.get("/api/events")
 def list_events(
     lat: float | None = Query(None, ge=-90.0, le=90.0),
@@ -231,9 +277,15 @@ def list_events(
     category: str = Query("all"),
     mode: str = Query("all"),
     source: str = Query("all"),
+    country: str = Query("all"),
     fee: str = Query("all"),
     team: str = Query("all"),
+    date_window: str = Query("all"),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    bounds: str = Query(""),
     closing_soon: bool = Query(False),
+    has_prize: bool = Query(False),
     q: str = Query(""),
     sort: str = Query("nearest"),
     max_distance_km: float | None = Query(None, gt=0),
@@ -255,17 +307,29 @@ def list_events(
     ]
     all_events = [ev for ev in all_events if not _is_event_expired(ev, today_iso)]
 
+    raw_bounds = bounds if isinstance(bounds, str) else ""
+    bounds_tuple: tuple[float, float, float, float] | None = None
+    if raw_bounds.strip():
+        try:
+            parts = [float(p) for p in raw_bounds.split(",")]
+            if len(parts) == 4 and -90 <= parts[0] < parts[2] <= 90:
+                bounds_tuple = (parts[0], parts[1], parts[2], parts[3])
+        except ValueError:
+            bounds_tuple = None
+
     # Global counts for clean filter pills
     counts_by_category: dict[str, int] = {"all": len(all_events)}
     counts_by_mode: dict[str, int] = {"all": len(all_events)}
     counts_by_source: dict[str, int] = {"all": len(all_events)}
+    counts_by_country: dict[str, int] = {}
     for ev in all_events:
         counts_by_category[ev["category"]] = counts_by_category.get(ev["category"], 0) + 1
         counts_by_mode[ev["mode"]] = counts_by_mode.get(ev["mode"], 0) + 1
         counts_by_source[ev["source"]] = counts_by_source.get(ev["source"], 0) + 1
+        if ev.get("country"):
+            counts_by_country[ev["country"]] = counts_by_country.get(ev["country"], 0) + 1
 
     # Always determine the single nearest physical/hybrid event (for the spotlight hero)
-    # Prefer city/venue precision over coarse country centroid when distances are available
     geo_candidates = [
         ev for ev in all_events
         if ev.get("distance_km") is not None
@@ -277,13 +341,19 @@ def list_events(
     geo_candidates.sort(key=lambda e: (e["distance_km"], _soonest_key(e)))
     nearest_overall = geo_candidates[0] if geo_candidates else None
 
-    # Apply filters
-    q_low = q.strip().lower()
-    cat_filter = category.strip().lower()
-    mode_filter = mode.strip().lower()
-    src_filter = source.strip().lower()
-    fee_filter = fee.strip().lower()
-    team_filter = team.strip().lower()
+    # Apply filters (coerce optional Query objects when invoked directly in unit tests)
+    q_low = (q if isinstance(q, str) else "").strip().lower()
+    cat_filter = (category if isinstance(category, str) else "all").strip().lower()
+    mode_filter = (mode if isinstance(mode, str) else "all").strip().lower()
+    src_filter = (source if isinstance(source, str) else "all").strip().lower()
+    country_filter = (country if isinstance(country, str) else "all").strip()
+    fee_filter = (fee if isinstance(fee, str) else "all").strip().lower()
+    team_filter = (team if isinstance(team, str) else "all").strip().lower()
+    dw_filter = (date_window if isinstance(date_window, str) else "all").strip().lower()
+    df_filter = (date_from if isinstance(date_from, str) else "").strip()[:10]
+    dt_filter = (date_to if isinstance(date_to, str) else "").strip()[:10]
+    has_prize_flag = has_prize is True
+    closing_soon_flag = closing_soon is True
 
     filtered: list[dict[str, Any]] = []
     for ev in all_events:
@@ -291,7 +361,11 @@ def list_events(
             continue
         if mode_filter and mode_filter != "all" and ev["mode"] != mode_filter:
             continue
-        if src_filter and src_filter != "all" and ev["source"] != src_filter:
+        if src_filter and src_filter != "all":
+            also_match = any(a.get("source") == src_filter for a in (ev.get("also_listed_on") or []))
+            if ev["source"] != src_filter and not also_match:
+                continue
+        if country_filter and country_filter.lower() != "all" and (ev.get("country") or "") != country_filter:
             continue
         if fee_filter == "free" and ev.get("is_paid") is not False:
             continue
@@ -301,7 +375,13 @@ def list_events(
             continue
         if team_filter == "team" and (not ev.get("team_size") or _is_solo_event(ev)):
             continue
-        if closing_soon and not _is_closing_soon(ev, today_dt):
+        if closing_soon_flag and not _is_closing_soon(ev, today_dt):
+            continue
+        if has_prize_flag and not (ev.get("prize_text") or "").strip():
+            continue
+        if not _matches_date_window(ev, dw_filter, df_filter, dt_filter, today_dt):
+            continue
+        if not _matches_bounds(ev, bounds_tuple):
             continue
         if not include_online and ev["mode"] == "online":
             continue
@@ -351,7 +431,7 @@ def list_events(
     return {
         "nearest_event": nearest_in_filter or nearest_overall,
         "nearest_overall": nearest_overall,
-        "nearest_is_filtered": nearest_in_filter is not None and (category != "all" or bool(q_low)),
+        "nearest_is_filtered": nearest_in_filter is not None and (category != "all" or bool(q_low) or country_filter.lower() != "all" or has_prize_flag),
         "events": page,
         "total": len(filtered),
         "offset": offset,
@@ -359,6 +439,7 @@ def list_events(
         "counts_by_category": counts_by_category,
         "counts_by_mode": counts_by_mode,
         "counts_by_source": counts_by_source,
+        "counts_by_country": counts_by_country,
         "location": {"lat": lat, "lng": lng} if lat is not None and lng is not None else None,
         "collecting": is_collecting(),
     }

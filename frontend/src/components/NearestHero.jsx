@@ -8,10 +8,16 @@ export default function NearestHero({
   events,
   nearestEvent,
   nearestIsFiltered,
+  radiusKm,
+  modeFilter,
+  savedIds,
+  highlightedEventId,
   gpsBannerDismissed,
   onUseGps,
   onDismissBanner,
   onOpenEventDetail,
+  onToggleSave,
+  onExpandMap,
 }) {
   const [focusReq, setFocusReq] = useState(null);
   const showGpsBanner = location.kind === "default" && !gpsBannerDismissed;
@@ -148,8 +154,14 @@ export default function NearestHero({
         location={location}
         events={events}
         nearestEvent={nearestEvent}
+        radiusKm={radiusKm}
+        modeFilter={modeFilter}
+        savedIds={savedIds}
+        highlightedEventId={highlightedEventId}
         focusEventRequest={focusReq}
         onOpenEventDetail={onOpenEventDetail}
+        onToggleSave={onToggleSave}
+        onExpandMap={onExpandMap}
       />
     </section>
   );

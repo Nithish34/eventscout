@@ -1,25 +1,60 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CATEGORY_KEYS,
   CATEGORY_LABELS,
+  DATE_WINDOW_OPTIONS,
+  FILTER_PRESETS,
   MODE_LABELS,
   QUICK_SUGGESTIONS,
+  RADIUS_OPTIONS,
   SOURCE_LABELS,
+  STORAGE_RECENT_SEARCHES_KEY,
 } from "../constants";
+
+function loadRecentSearches() {
+  try {
+    const raw = localStorage.getItem(STORAGE_RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((s) => typeof s === "string").slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearch(term) {
+  const clean = term.trim();
+  if (clean.length < 2) return loadRecentSearches();
+  try {
+    const prev = loadRecentSearches().filter((s) => s.toLowerCase() !== clean.toLowerCase());
+    const next = [clean, ...prev].slice(0, 6);
+    localStorage.setItem(STORAGE_RECENT_SEARCHES_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return [];
+  }
+}
 
 export default function SearchAndFilters({
   filters,
   countsByCategory,
+  countsByCountry,
+  countsBySource,
+  countsByMode,
+  mapBounds,
   savedOnly,
   savedCount,
   visibleCount,
   onChangeFilter,
+  onApplyPreset,
   onToggleSavedOnly,
   onRemoveFilter,
   onResetFilters,
+  onCopyShareLink,
 }) {
   const [searchInput, setSearchInput] = useState(filters.q || "");
   const [prevFilterQ, setPrevFilterQ] = useState(filters.q || "");
+  const [recentSearches, setRecentSearches] = useState(() => loadRecentSearches());
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const searchInputRef = useRef(null);
@@ -37,7 +72,12 @@ export default function SearchAndFilters({
     const onKeyDown = (e) => {
       if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const tag = (e.target?.tagName || "").toLowerCase();
-        if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) {
+        if (
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          e.target?.isContentEditable
+        ) {
           return;
         }
         e.preventDefault();
@@ -76,6 +116,7 @@ export default function SearchAndFilters({
   const applySuggestion = (query) => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setSearchInput(query);
+    setRecentSearches(saveRecentSearch(query));
     onChangeFilter("q", query);
     setSuggestionsOpen(false);
   };
@@ -100,10 +141,26 @@ export default function SearchAndFilters({
       }
     } else if (e.key === "Enter") {
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      if (searchInput.trim()) {
+        setRecentSearches(saveRecentSearch(searchInput));
+      }
       onChangeFilter("q", searchInput);
       setSuggestionsOpen(false);
     }
   };
+
+  const countryOptions = useMemo(() => {
+    const entries = Object.entries(countsByCountry || {}).filter(([, c]) => c > 0);
+    entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    if (
+      filters.country &&
+      filters.country !== "all" &&
+      !entries.some(([k]) => k === filters.country)
+    ) {
+      entries.unshift([filters.country, 0]);
+    }
+    return entries;
+  }, [countsByCountry, filters.country]);
 
   const isOnlineOnly = filters.mode === "online";
   const hasQuery = Boolean(searchInput.trim() || filters.q.trim());
@@ -111,10 +168,17 @@ export default function SearchAndFilters({
   let panelFilterCount = 0;
   if (filters.mode !== "all") panelFilterCount += 1;
   if (filters.radius !== "" && !isOnlineOnly) panelFilterCount += 1;
+  if (filters.country && filters.country !== "all") panelFilterCount += 1;
   if (filters.source !== "all") panelFilterCount += 1;
   if (filters.fee !== "all") panelFilterCount += 1;
   if (filters.team !== "all") panelFilterCount += 1;
+  if (filters.dateWindow && filters.dateWindow !== "all") panelFilterCount += 1;
+  else if (filters.dateFrom || filters.dateTo) panelFilterCount += 1;
   if (filters.closingSoon) panelFilterCount += 1;
+  if (filters.hasPrize) panelFilterCount += 1;
+
+  const isPresetActive = (preset) =>
+    Object.entries(preset.patch).every(([k, v]) => filters[k] === v);
 
   const activeChips = [];
   if (filters.q.trim()) activeChips.push({ key: "q", label: `“${filters.q.trim()}”` });
@@ -136,6 +200,12 @@ export default function SearchAndFilters({
       label: `Within ${Number(filters.radius).toLocaleString()} km`,
     });
   }
+  if (filters.country && filters.country !== "all") {
+    activeChips.push({
+      key: "country",
+      label: `Country: ${filters.country}`,
+    });
+  }
   if (filters.source !== "all") {
     activeChips.push({
       key: "source",
@@ -154,8 +224,27 @@ export default function SearchAndFilters({
       label: filters.team === "solo" ? "Solo" : "Team",
     });
   }
+  if (filters.dateWindow && filters.dateWindow !== "all" && filters.dateWindow !== "custom") {
+    const opt = DATE_WINDOW_OPTIONS.find((o) => o.value === filters.dateWindow);
+    activeChips.push({
+      key: "dateWindow",
+      label: opt ? opt.label : filters.dateWindow,
+    });
+  }
+  if (filters.dateFrom || filters.dateTo) {
+    activeChips.push({
+      key: "dateRange",
+      label: `${filters.dateFrom || "Any"} → ${filters.dateTo || "Any"}`,
+    });
+  }
   if (filters.closingSoon) {
     activeChips.push({ key: "closingSoon", label: "Closing soon" });
+  }
+  if (filters.hasPrize) {
+    activeChips.push({ key: "hasPrize", label: "With prizes" });
+  }
+  if (mapBounds) {
+    activeChips.push({ key: "mapBounds", label: "In map area" });
   }
   if (savedOnly) {
     activeChips.push({ key: "savedOnly", label: "Saved only" });
@@ -183,7 +272,7 @@ export default function SearchAndFilters({
             type="search"
             id="search-input"
             value={searchInput}
-            placeholder="Search hackathons, AI, papers, cities, or sources…"
+            placeholder="Search events, AI, cities, or -exclude…"
             aria-label="Search events"
             aria-controls="search-suggestions"
             aria-autocomplete="list"
@@ -213,6 +302,39 @@ export default function SearchAndFilters({
             aria-label="Quick search suggestions"
             hidden={!suggestionsOpen}
           >
+            {recentSearches.length > 0 ? (
+              <div className="suggestions-group">
+                <div className="suggestions-header">
+                  <span className="suggestions-label">Recent</span>
+                  <button
+                    type="button"
+                    className="suggestions-clear"
+                    onClick={() => {
+                      setRecentSearches([]);
+                      try {
+                        localStorage.removeItem(STORAGE_RECENT_SEARCHES_KEY);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="suggestions-list">
+                  {recentSearches.map((term) => (
+                    <button
+                      key={`recent-${term}`}
+                      type="button"
+                      className="suggestion-chip recent"
+                      onClick={() => applySuggestion(term)}
+                    >
+                      {term}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <div className="suggestions-label">Try searching</div>
             <div className="suggestions-list" id="suggestions-list">
               {QUICK_SUGGESTIONS.map((item) => (
@@ -226,6 +348,9 @@ export default function SearchAndFilters({
                   {item.label}
                 </button>
               ))}
+            </div>
+            <div className="suggestions-hint">
+              Tip: supports typos (e.g. <code>hackthon</code>) and excludes (e.g. <code>ai -web3</code>).
             </div>
           </div>
         </div>
@@ -303,6 +428,25 @@ export default function SearchAndFilters({
         </div>
       </div>
 
+      {/* One-Click Smart Filter Presets */}
+      <div className="filter-presets-row" id="filter-presets-row" aria-label="Quick filter presets">
+        {FILTER_PRESETS.map((preset) => {
+          const active = isPresetActive(preset);
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              className={`preset-pill ${active ? "active" : ""}`}
+              data-preset-id={preset.id}
+              aria-pressed={active}
+              onClick={() => onApplyPreset?.(preset, active)}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Collapsible Labeled Filter Panel */}
       <div
         className="filter-panel"
@@ -323,10 +467,18 @@ export default function SearchAndFilters({
                 value={filters.mode}
                 onChange={(e) => onChangeFilter("mode", e.target.value)}
               >
-                <option value="all">All Modes</option>
-                <option value="offline">In-Person</option>
-                <option value="hybrid">Hybrid</option>
-                <option value="online">Online</option>
+                <option value="all">
+                  All Modes {countsByMode?.all != null ? `(${countsByMode.all})` : ""}
+                </option>
+                <option value="offline">
+                  In-Person {countsByMode?.offline != null ? `(${countsByMode.offline})` : ""}
+                </option>
+                <option value="hybrid">
+                  Hybrid {countsByMode?.hybrid != null ? `(${countsByMode.hybrid})` : ""}
+                </option>
+                <option value="online">
+                  Online {countsByMode?.online != null ? `(${countsByMode.online})` : ""}
+                </option>
               </select>
             </div>
           </div>
@@ -343,16 +495,37 @@ export default function SearchAndFilters({
                 disabled={isOnlineOnly}
                 onChange={(e) => onChangeFilter("radius", e.target.value)}
               >
-                <option value="">Any Distance</option>
-                <option value="50">Within 50 km</option>
-                <option value="250">Within 250 km</option>
-                <option value="600">Within 600 km</option>
-                <option value="1500">Within 1,500 km</option>
+                {RADIUS_OPTIONS.map((opt) => (
+                  <option key={opt.value || "any"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
             <span className="field-hint" id="radius-hint" hidden={!isOnlineOnly}>
               Not applied to online events
             </span>
+          </div>
+
+          <div className="filter-field">
+            <label className="field-label" htmlFor="country-select">
+              Country / Region
+            </label>
+            <div className="select-wrap">
+              <select
+                id="country-select"
+                aria-label="Filter by country"
+                value={filters.country || "all"}
+                onChange={(e) => onChangeFilter("country", e.target.value)}
+              >
+                <option value="all">All Countries</option>
+                {countryOptions.map(([countryName, cnt]) => (
+                  <option key={countryName} value={countryName}>
+                    {countryName} ({cnt})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="filter-field">
@@ -368,9 +541,33 @@ export default function SearchAndFilters({
                 onChange={(e) => onChangeFilter("source", e.target.value)}
               >
                 <option value="all">All {Object.keys(SOURCE_LABELS).length} Sources</option>
-                {Object.entries(SOURCE_LABELS).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
+                {Object.entries(SOURCE_LABELS).map(([key, label]) => {
+                  const cnt = countsBySource?.[key];
+                  return (
+                    <option key={key} value={key}>
+                      {label}
+                      {cnt != null ? ` (${cnt})` : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          </div>
+
+          <div className="filter-field">
+            <label className="field-label" htmlFor="date-window-select">
+              Date Window
+            </label>
+            <div className="select-wrap">
+              <select
+                id="date-window-select"
+                aria-label="Filter by date window"
+                value={filters.dateWindow || "all"}
+                onChange={(e) => onChangeFilter("dateWindow", e.target.value)}
+              >
+                {DATE_WINDOW_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
                   </option>
                 ))}
               </select>
@@ -425,13 +622,65 @@ export default function SearchAndFilters({
               Closing Soon (≤ 7d)
             </button>
           </div>
+
+          <div className="filter-field">
+            <span className="field-label">Rewards</span>
+            <button
+              type="button"
+              className={`toggle-chip panel-chip ${filters.hasPrize ? "active" : ""}`}
+              id="has-prize-btn"
+              aria-pressed={Boolean(filters.hasPrize)}
+              onClick={() => onChangeFilter("hasPrize", !filters.hasPrize)}
+            >
+              Has Prize Pool
+            </button>
+          </div>
         </div>
+
+        {filters.dateWindow === "custom" ? (
+          <div className="custom-date-row" id="custom-date-row">
+            <div className="filter-field">
+              <label className="field-label" htmlFor="date-from">
+                From Date
+              </label>
+              <input
+                type="date"
+                id="date-from"
+                className="date-input"
+                value={filters.dateFrom || ""}
+                onChange={(e) => onChangeFilter("dateFrom", e.target.value)}
+              />
+            </div>
+            <div className="filter-field">
+              <label className="field-label" htmlFor="date-to">
+                To Date
+              </label>
+              <input
+                type="date"
+                id="date-to"
+                className="date-input"
+                value={filters.dateTo || ""}
+                onChange={(e) => onChangeFilter("dateTo", e.target.value)}
+              />
+            </div>
+          </div>
+        ) : null}
 
         <div className="filter-panel-footer">
           <span className="panel-match-summary" id="panel-match-summary">
             Showing {visibleCount} matching {visibleCount === 1 ? "event" : "events"}
           </span>
           <div className="panel-footer-actions">
+            {onCopyShareLink ? (
+              <button
+                type="button"
+                className="btn-link-muted"
+                id="copy-filter-link-btn"
+                onClick={onCopyShareLink}
+              >
+                Copy link
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn-link-muted"

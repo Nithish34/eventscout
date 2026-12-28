@@ -7,6 +7,7 @@ export default function EventCard({
   isNearest,
   onToggleSave,
   onOpenBrief,
+  onHoverEvent,
 }) {
   const catName = CATEGORY_SINGULAR_LABELS[ev.category] || ev.category;
   const modeName = MODE_LABELS[ev.mode] || ev.mode;
@@ -23,7 +24,12 @@ export default function EventCard({
     ev.date_display || (ev.deadline_date ? `Due ${formatIsoDate(ev.deadline_date)}` : "");
 
   return (
-    <article className={`event-card ${isNearest ? "is-nearest" : ""}`} data-id={ev.id}>
+    <article
+      className={`event-card ${isNearest ? "is-nearest" : ""}`}
+      data-id={ev.id}
+      onMouseEnter={() => onHoverEvent?.(ev.id)}
+      onMouseLeave={() => onHoverEvent?.(null)}
+    >
       <div className="card-top">
         <div className="card-top-left">
           <span className="cat-badge" data-cat={ev.category}>{catName}</span>
