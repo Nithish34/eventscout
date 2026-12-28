@@ -27,7 +27,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger("eventscout.api")
 
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+ROOT_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = ROOT_DIR / "static"
+FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
 COLLECT_INTERVAL_MINUTES = max(15, int(os.environ.get("COLLECT_INTERVAL_MINUTES", "60")))
 
 _scheduler_task: asyncio.Task | None = None
@@ -464,35 +466,41 @@ async def add_cache_headers(request, call_next):
         response.headers["Cache-Control"] = "no-store"
     elif path == "/sw.js":
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    elif path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     elif path in ("/", "/index.html") or path.startswith("/static/data/"):
         response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
     return response
 
 
-# Serve static frontend
+# Serve static snapshot data & legacy assets
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+# Serve Vite content-hashed React assets when frontend/dist is built
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
 
 @app.get("/sw.js", include_in_schema=False)
 def serve_sw():
-    sw_path = STATIC_DIR / "sw.js"
-    if not sw_path.exists():
-        raise HTTPException(status_code=404, detail="Service worker not found.")
-    return FileResponse(str(sw_path), media_type="application/javascript")
+    for candidate in (FRONTEND_DIST / "sw.js", STATIC_DIR / "sw.js"):
+        if candidate.exists():
+            return FileResponse(str(candidate), media_type="application/javascript")
+    raise HTTPException(status_code=404, detail="Service worker not found.")
 
 
 @app.get("/manifest.json", include_in_schema=False)
 def serve_manifest():
-    manifest_path = STATIC_DIR / "manifest.json"
-    if not manifest_path.exists():
-        raise HTTPException(status_code=404, detail="Manifest not found.")
-    return FileResponse(str(manifest_path), media_type="application/manifest+json")
+    for candidate in (FRONTEND_DIST / "manifest.json", STATIC_DIR / "manifest.json"):
+        if candidate.exists():
+            return FileResponse(str(candidate), media_type="application/manifest+json")
+    raise HTTPException(status_code=404, detail="Manifest not found.")
 
 
 @app.get("/")
 def serve_index():
-    index_path = STATIC_DIR / "index.html"
-    if not index_path.exists():
-        raise HTTPException(status_code=404, detail="Frontend not built yet.")
-    return FileResponse(str(index_path))
+    for candidate in (FRONTEND_DIST / "index.html", STATIC_DIR / "index.html"):
+        if candidate.exists():
+            return FileResponse(str(candidate))
+    raise HTTPException(status_code=404, detail="Frontend not built yet.")

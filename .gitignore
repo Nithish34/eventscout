@@ -20,3 +20,7 @@ Thumbs.db
 
 # Generated Cloudflare Pages output (built by scripts/build_pages.py)
 dist/
+
+# React / Vite frontend dependencies & build output
+frontend/node_modules/
+frontend/dist/

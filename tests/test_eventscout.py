@@ -531,25 +531,27 @@ class TestExpandedCollectors(unittest.TestCase):
 
 
 class TestFreshnessAndCaching(unittest.TestCase):
-    def test_sw_v3_and_network_first_policy(self):
+    def test_sw_v4_and_network_first_policy(self):
         root = Path(__file__).resolve().parent.parent
-        sw = (root / "static" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("eventscout-shell-v3", sw)
-        self.assertIn("eventscout-data-v3", sw)
-        self.assertIn('cache: fetchMode', sw)
+        sw = (root / "frontend" / "public" / "sw.js").read_text(encoding="utf-8")
+        self.assertIn("eventscout-shell-v4", sw)
+        self.assertIn("eventscout-data-v4", sw)
+        self.assertIn("cache: fetchMode", sw)
         self.assertIn('"reload"', sw)
         self.assertIn('"no-cache"', sw)
         self.assertIn("networkFirst(req, DATA_CACHE)", sw)
         self.assertIn("networkFirst(req, SHELL_CACHE", sw)
+        self.assertIn('"/assets/"', sw)
 
     def test_app_avoids_no_store_on_static_snapshots(self):
         root = Path(__file__).resolve().parent.parent
-        app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
-        self.assertNotIn('events.json", forceReload ? { cache: "no-store" }', app_js)
-        self.assertNotIn('status.json", forceReload ? { cache: "no-store" }', app_js)
-        self.assertIn('cache: forceReload ? "reload" : "no-cache"', app_js)
-        self.assertIn('updateViaCache: "none"', app_js)
-        self.assertIn("reg.update()", app_js)
+        api_js = (root / "frontend" / "src" / "services" / "api.js").read_text(encoding="utf-8")
+        main_jsx = (root / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+        self.assertNotIn('events.json", forceReload ? { cache: "no-store" }', api_js)
+        self.assertNotIn('status.json", forceReload ? { cache: "no-store" }', api_js)
+        self.assertIn('cache: forceReload ? "reload" : "no-cache"', api_js)
+        self.assertIn('updateViaCache: "none"', main_jsx)
+        self.assertIn("reg.update()", main_jsx)
 
     def test_built_headers_revalidate_data_and_bundle(self):
         from unittest.mock import patch
@@ -559,13 +561,13 @@ class TestFreshnessAndCaching(unittest.TestCase):
             tmp_dist = Path(td) / "dist"
             tmp_data = Path(td) / "static_data"
             with patch.object(bp, "DIST_DIR", tmp_dist), patch.object(bp, "STATIC_DATA_DIR", tmp_data):
-                bp.export_static_data()
+                bp.export_static_data(build_frontend=False)
             headers = (tmp_dist / "_headers").read_text(encoding="utf-8")
 
-        for route in ("/static/data/*.json", "/static/app.js", "/static/styles.css", "/index.html"):
+        for route in ("/static/data/*.json", "/assets/*", "/sw.js", "/index.html"):
             self.assertIn(route, headers)
+        self.assertIn("immutable", headers)
         self.assertNotIn("max-age=300", headers)
-        self.assertNotIn("/static/app.js\n  Cache-Control: public, max-age=3600", headers)
 
 
 class TestDataAccuracyGuards(unittest.TestCase):

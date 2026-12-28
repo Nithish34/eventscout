@@ -15,19 +15,24 @@
   - Persists `data/geocode_cache.json` across GitHub Actions runs via `actions/cache@v4`.
 - **Grounded Extractive Summaries** ([`backend/summarizer.py`](backend/summarizer.py)):
   - Strips HTML and Markdown (`###`, `**`, links), penalizes rule/boilerplate text, and writes concise summaries plus structured highlights and `eligibility` tags.
-- **Rich Discovery UI & Offline PWA** ([`static/`](static/)):
+- **Rich Discovery UI & Offline PWA** ([`frontend/`](frontend/) — **React 19 + Vite 8 + Vanilla CSS**):
   - **Nearest Event Spotlight Hero** with compact interactive Leaflet map.
   - **Full-Screen Clustered Map View** (`List` / `Map` toggle using Leaflet MarkerCluster).
   - **Urgency Countdown Badges** (`Today`, `1d left`, `3d left`, etc.) + **Closing Soon**, **Free / Paid**, **Solo / Team**, category, mode, radius, source, and saved bookmark filters.
   - **Shareable Deep Links:** Location, filters, view mode, and open brief drawer sync to URL query params (`?city=...&cat=...&fee=free&view=map&event=...`).
-  - **Fast Initial Load:** Splits full `raw_description` text into lazy-loaded `static/data/descriptions.json` (nearly halving `events.json` download size) and paginates cards (`24` local / `12` online + **Show more**).
-  - **Installable PWA:** Includes `manifest.json` and offline-capable service worker (`sw.js`).
+  - **Fast Initial Load:** Splits full `raw_description` text into lazy-loaded `static/data/descriptions.json` (nearly halving `events.json` download size), paginates cards (`24` local / `12` online + **Show more**), and serves immutable content-hashed Vite `/assets/*` bundles.
+  - **Installable PWA:** Includes `manifest.json` and offline-capable service worker (`sw.js` v4).
   - **Mobile-first polish:** Verified down to `360×740` and `390×844` with `40–44px` touch targets and `16px` zoom-safe inputs.
 
-## Quick Start (Local FastAPI Mode)
+## Quick Start (Local Development)
 
 ```bash
+# 1. Build the React frontend & start FastAPI backend
+npm --prefix frontend run build
 ./start.sh
+
+# Optional: run Vite dev server with hot reload (proxies /api & /static/data to :8000)
+npm --prefix frontend run dev
 ```
 
 ### Environment Variables
@@ -40,9 +45,10 @@
 
 ## Cloudflare Workers Static Assets Deployment
 
-EventScout ships with a dual-mode frontend (`static/app.js`) that runs against FastAPI locally and serves pure static edge snapshots on Cloudflare Workers Static Assets ([`wrangler.toml`](wrangler.toml) with `[assets] directory = "./dist"`).
+EventScout ships with a dual-mode React frontend ([`frontend/src/services/api.js`](frontend/src/services/api.js)) that runs against FastAPI locally and serves pure static edge snapshots on Cloudflare Workers Static Assets ([`wrangler.toml`](wrangler.toml) with `[assets] directory = "./dist"`).
 
-- **Build command:** `python3 scripts/build_pages.py`
+- **Build command:** `python3 scripts/build_pages.py` (builds `frontend/` via Vite and combines with `static/data/` into `dist/`)
+- **Data-only CI command:** `python3 scripts/build_pages.py --collect` (runs in GitHub Actions without Node setup)
 - **Deploy command:** `npx wrangler deploy`
 - **Snapshot layout (`static/data/`):**
   - `events.json` — slim event listings + summaries + coordinates + `eligibility` (no `raw_description`)

@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,8 @@ from backend.geo import COUNTRY_CENTROIDS, KNOWN_PLACES, PRESET_CITIES  # noqa: 
 
 STATIC_DIR = ROOT / "static"
 STATIC_DATA_DIR = STATIC_DIR / "data"
+FRONTEND_DIR = ROOT / "frontend"
+FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
 DATA_DIR = ROOT / "data"
 GEOCACHE_FILE = DATA_DIR / "geocode_cache.json"
 DIST_DIR = ROOT / "dist"
@@ -39,6 +42,20 @@ DIST_DIR = ROOT / "dist"
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
+def _build_frontend() -> None:
+    pkg = FRONTEND_DIR / "package.json"
+    if not pkg.exists():
+        raise RuntimeError(f"React frontend not found at {FRONTEND_DIR}")
+    npm = shutil.which("npm")
+    if not npm:
+        raise RuntimeError("npm is required to build the React frontend in frontend/.")
+    if not (FRONTEND_DIR / "node_modules").exists():
+        print("Installing frontend dependencies (npm ci)...")
+        subprocess.run([npm, "--prefix", str(FRONTEND_DIR), "ci", "--no-audit", "--no-fund"], check=True)
+    print("Building React + Vite frontend...")
+    subprocess.run([npm, "--prefix", str(FRONTEND_DIR), "run", "build"], check=True)
 
 
 def _seed_geocode_cache() -> None:
@@ -67,7 +84,7 @@ def _persist_geocode_cache() -> None:
         _write_json(GEOCACHE_FILE, data)
 
 
-def export_static_data() -> dict[str, int]:
+def export_static_data(build_frontend: bool = False) -> dict[str, int]:
     init_db()
     conn = get_connection()
     try:
@@ -160,26 +177,32 @@ def export_static_data() -> dict[str, int]:
         if not (STATIC_DATA_DIR / "descriptions.json").exists():
             _write_json(STATIC_DATA_DIR / "descriptions.json", {"generated_at": generated_at, "descriptions": {}})
 
+    if build_frontend:
+        _build_frontend()
+
     # Assemble clean Cloudflare Workers Static Assets / Pages output in dist/
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
     (DIST_DIR / "static" / "data").mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(STATIC_DIR / "index.html", DIST_DIR / "index.html")
-    shutil.copy2(STATIC_DIR / "styles.css", DIST_DIR / "static" / "styles.css")
-    shutil.copy2(STATIC_DIR / "app.js", DIST_DIR / "static" / "app.js")
+    if FRONTEND_DIST_DIR.exists():
+        shutil.copytree(FRONTEND_DIST_DIR, DIST_DIR, dirs_exist_ok=True)
+    else:
+        # Fallback for --collect CI runs without prebuilt Vite output
+        shutil.copy2(STATIC_DIR / "index.html", DIST_DIR / "index.html")
+        shutil.copy2(STATIC_DIR / "styles.css", DIST_DIR / "static" / "styles.css")
+        shutil.copy2(STATIC_DIR / "app.js", DIST_DIR / "static" / "app.js")
+        for root_asset in ("manifest.json", "sw.js"):
+            src = STATIC_DIR / root_asset
+            if src.exists():
+                shutil.copy2(src, DIST_DIR / root_asset)
+
     for name in ("events.json", "descriptions.json", "status.json", "cities.json"):
         src = STATIC_DATA_DIR / name
         if src.exists():
             shutil.copy2(src, DIST_DIR / "static" / "data" / name)
 
-    # PWA assets at root scope so service worker covers the full origin
-    for root_asset in ("manifest.json", "sw.js"):
-        src = STATIC_DIR / root_asset
-        if src.exists():
-            shutil.copy2(src, DIST_DIR / root_asset)
-
-    # Security & always-fresh ETag revalidation headers
+    # Security, immutable content-hashed Vite assets, and always-fresh ETag revalidation headers
     (DIST_DIR / "_headers").write_text(
         """/*
   X-Content-Type-Options: nosniff
@@ -198,13 +221,10 @@ def export_static_data() -> dict[str, int]:
 /manifest.json
   Cache-Control: public, max-age=3600
 
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /static/data/*.json
-  Cache-Control: public, max-age=0, must-revalidate
-
-/static/styles.css
-  Cache-Control: public, max-age=0, must-revalidate
-
-/static/app.js
   Cache-Control: public, max-age=0, must-revalidate
 """,
         encoding="utf-8",
@@ -218,12 +238,18 @@ def export_static_data() -> dict[str, int]:
         "runs": len(recent_runs),
         "events_json_bytes": events_bytes,
         "descriptions_json_bytes": desc_bytes,
+        "frontend_built": FRONTEND_DIST_DIR.exists(),
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Cloudflare static bundle for EventScout.")
     parser.add_argument("--collect", action="store_true", help="Run live 12-source collection before exporting.")
+    parser.add_argument(
+        "--skip-frontend",
+        action="store_true",
+        help="Skip running npm run build for frontend/ (useful in data-only CI jobs).",
+    )
     args = parser.parse_args()
 
     init_db()
@@ -252,7 +278,8 @@ def main() -> None:
             print("Error: all live collectors failed.", file=sys.stderr)
             sys.exit(1)
 
-    stats = export_static_data()
+    should_build_frontend = not args.skip_frontend and not args.collect
+    stats = export_static_data(build_frontend=should_build_frontend)
     print(f"Built Cloudflare bundle in {DIST_DIR}: {stats}")
 
 
