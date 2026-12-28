@@ -66,6 +66,16 @@ export const SOURCE_LABELS = {
   codeforces: "Codeforces",
   wikicfp: "WikiCFP",
   confs_tech: "Confs.tech",
+  knowafest: "KnowAFest",
+  easychair: "EasyChair CFP",
+  ccfddl: "CCF-Deadlines",
+  ctftime: "CTFtime",
+  fossunited: "FOSS United",
+  hackclub: "Hack Club",
+  codechef: "CodeChef",
+  leetcode: "LeetCode",
+  atcoder: "AtCoder",
+  meetup: "Meetup",
 };
 
 export const MODE_LABELS = {

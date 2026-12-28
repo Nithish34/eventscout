@@ -202,6 +202,23 @@ def _score_sentence(sentence: str, idx: int, title_tokens: set[str]) -> float:
             "not limited to:",
             "hi, i'm ",
             "about the organizer",
+            "must be submitted before",
+            "final deliverables",
+            "presentation slides must",
+            "submitted before the deadline",
+            "submission deadline",
+            "before the submission deadline",
+            "participants are required to submit",
+            "teams must submit their",
+            "teams are required to submit",
+            "judging criteria",
+            "evaluation criteria",
+            "all simulation files",
+            "late submissions will not",
+            "failure to submit",
+            "certificate of participation will",
+            "decision of the judges",
+            "organizers reserve the right",
         )
     ):
         score -= 10.0

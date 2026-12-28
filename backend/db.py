@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,32 @@ from typing import Any
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "events.db"
 
 _local = threading.local()
+
+_TRACKING_PARAMS = {
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "ref", "source", "fbclid", "gclid", "mc_cid", "mc_eid",
+}
+
+
+def canonical_url(url: str) -> str:
+    """Normalize a URL for cross-source duplicate detection."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        host = parsed.netloc.lower().removeprefix("www.")
+        path = re.sub(r"/+$", "", parsed.path or "")
+        qs = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+            if k.lower() not in _TRACKING_PARAMS
+        ]
+        qs.sort()
+        query = urllib.parse.urlencode(qs)
+        return f"{host}{path}" + (f"?{query}" if query else "")
+    except Exception:
+        return raw.lower().rstrip("/")
 
 
 def utc_now_iso() -> str:
@@ -69,6 +97,7 @@ def init_db(db_path: Path | None = None) -> None:
                 registrations_count INTEGER,
                 themes_json TEXT NOT NULL DEFAULT '[]',
                 eligibility_json TEXT NOT NULL DEFAULT '[]',
+                also_listed_on_json TEXT NOT NULL DEFAULT '[]',
                 url TEXT NOT NULL,
                 image_url TEXT NOT NULL DEFAULT '',
                 collected_at TEXT NOT NULL,
@@ -111,33 +140,102 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
         if "eligibility_json" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN eligibility_json TEXT NOT NULL DEFAULT '[]'")
+        if "also_listed_on_json" not in cols:
+            conn.execute("ALTER TABLE events ADD COLUMN also_listed_on_json TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
     finally:
         conn.close()
 
 
+def _merge_also_listed(existing_json: str, new_source: str, new_url: str, primary_source: str) -> str:
+    try:
+        items = json.loads(existing_json or "[]")
+        if not isinstance(items, list):
+            items = []
+    except Exception:
+        items = []
+    if not new_source or not new_url or new_source == primary_source:
+        return json.dumps(items, ensure_ascii=False)
+    canon_new = canonical_url(new_url)
+    seen = {canonical_url(x.get("url", "")) for x in items if isinstance(x, dict)}
+    if canon_new and canon_new not in seen:
+        items.append({"source": new_source, "url": new_url})
+    return json.dumps(items[:6], ensure_ascii=False)
+
+
 def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
     """Insert or update an event. Returns 'added' or 'updated'."""
+    from .geo import canonicalize_city, canonicalize_country
+
     now = utc_now_iso()
+    norm_city = canonicalize_city(event.get("city") or "")
+    norm_state = (event.get("state") or "").strip()
+    norm_country = canonicalize_country(
+        country=event.get("country") or "",
+        state=norm_state,
+        city=norm_city,
+        raw_location=event.get("location_display") or "",
+    )
+    # Rebuild location_display gently if country/city were newly canonicalized
+    loc_display = (event.get("location_display") or "").strip()
+    if event.get("mode") != "online" and norm_country and not loc_display.lower().endswith(norm_country.lower()):
+        if norm_city and norm_city.lower() != "location tba":
+            parts = [norm_city]
+            if norm_state and norm_state.lower() != norm_city.lower():
+                parts.append(norm_state)
+            parts.append(norm_country)
+            loc_display = ", ".join(parts)
+
     highlights_json = json.dumps(event.get("highlights") or [], ensure_ascii=False)
     themes_json = json.dumps(event.get("themes") or [], ensure_ascii=False)
     eligibility_json = json.dumps(event.get("eligibility") or [], ensure_ascii=False)
+    event_url = (event.get("url") or "").strip()
+    canon_ev_url = canonical_url(event_url)
 
     existing = conn.execute(
-        "SELECT id, collected_at, summary, raw_description, latitude, longitude, geo_precision "
-        "FROM events WHERE external_key = ?",
+        "SELECT id, collected_at, summary, raw_description, latitude, longitude, geo_precision, "
+        "also_listed_on_json, source FROM events WHERE external_key = ?",
         (event["external_key"],),
     ).fetchone()
 
     if existing is None:
         # Check cross-source duplicate by normalized fingerprint (title + city)
         dup = conn.execute(
-            "SELECT id, source, summary, raw_description, prize_text, latitude, longitude, geo_precision "
+            "SELECT id, source, url, title, start_date, deadline_date, summary, raw_description, "
+            "prize_text, latitude, longitude, geo_precision, also_listed_on_json "
             "FROM events WHERE fingerprint = ? AND is_active = 1 LIMIT 1",
             (event["fingerprint"],),
         ).fetchone()
-        if dup is not None and dup["source"] != event["source"]:
-            # Prefer updating the richer record rather than creating a duplicate card
+        # Fallback: match exact normalized title when same source didn't already differentiate dates
+        if dup is None and len((event.get("title") or "").strip()) >= 14:
+            title_prefix = event["fingerprint"].split("|", 1)[0]
+            candidates = conn.execute(
+                "SELECT id, source, url, title, start_date, deadline_date, summary, raw_description, "
+                "prize_text, latitude, longitude, geo_precision, also_listed_on_json, fingerprint "
+                "FROM events WHERE fingerprint LIKE ? AND is_active = 1 LIMIT 5",
+                (f"{title_prefix}|%",),
+            ).fetchall()
+            for cand in candidates:
+                if cand["source"] == event["source"]:
+                    continue
+                if cand["start_date"] and event.get("start_date") and cand["start_date"] != event.get("start_date"):
+                    continue
+                if canon_ev_url and canonical_url(cand["url"]) == canon_ev_url:
+                    dup = cand
+                    break
+                # Same normalized title across two sources with matching/missing dates
+                if cand["fingerprint"].split("|", 1)[0] == title_prefix:
+                    dup = cand
+                    break
+
+        is_cross_source_dup = dup is not None and dup["source"] != event["source"]
+        is_same_source_dup = (
+            dup is not None
+            and dup["source"] == event["source"]
+            and len((event.get("title") or "").strip()) >= 10
+            and (dup["start_date"] or "") == (event.get("start_date") or "")
+        )
+        if dup is not None and (is_cross_source_dup or is_same_source_dup):
             new_desc = event.get("raw_description") or ""
             old_desc = dup["raw_description"] or ""
             keep_existing_text = len(old_desc) > len(new_desc) + 80
@@ -146,6 +244,12 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
             prec = event.get("geo_precision", "none")
             if lat == dup["latitude"] and lng == dup["longitude"] and prec == "none":
                 prec = dup["geo_precision"]
+            also_json = _merge_also_listed(
+                dup["also_listed_on_json"] or "[]",
+                event["source"],
+                event_url,
+                dup["source"],
+            )
             conn.execute(
                 """
                 UPDATE events
@@ -155,6 +259,9 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                     latitude = ?,
                     longitude = ?,
                     geo_precision = ?,
+                    city = CASE WHEN city = '' THEN ? ELSE city END,
+                    country = CASE WHEN country = '' THEN ? ELSE country END,
+                    also_listed_on_json = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -165,6 +272,9 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                     lat,
                     lng,
                     prec,
+                    norm_city,
+                    norm_country,
+                    also_json,
                     now,
                     dup["id"],
                 ),
@@ -179,14 +289,14 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                 city, state, country, location_display, latitude, longitude,
                 geo_precision, start_date, end_date, deadline_date, date_display,
                 prize_text, team_size, is_paid, registrations_count, themes_json,
-                eligibility_json, url, image_url, collected_at, updated_at, is_active
+                eligibility_json, also_listed_on_json, url, image_url, collected_at, updated_at, is_active
             ) VALUES (
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, 1
+                ?, '[]', ?, ?, ?, ?, 1
             )
             """,
             (
@@ -201,10 +311,10 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                 highlights_json,
                 event.get("organizer") or "",
                 event.get("venue") or "",
-                event.get("city") or "",
-                event.get("state") or "",
-                event.get("country") or "",
-                event.get("location_display") or "",
+                norm_city,
+                norm_state,
+                norm_country,
+                loc_display,
                 event.get("latitude"),
                 event.get("longitude"),
                 event.get("geo_precision") or "none",
@@ -218,7 +328,7 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
                 event.get("registrations_count"),
                 themes_json,
                 eligibility_json,
-                event["url"],
+                event_url,
                 event.get("image_url") or "",
                 now,
                 now,
@@ -282,10 +392,10 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
             highlights_json,
             event.get("organizer") or "",
             event.get("venue") or "",
-            event.get("city") or "",
-            event.get("state") or "",
-            event.get("country") or "",
-            event.get("location_display") or "",
+            norm_city,
+            norm_state,
+            norm_country,
+            loc_display,
             new_lat,
             new_lng,
             new_prec,
@@ -299,7 +409,7 @@ def upsert_event(conn: sqlite3.Connection, event: dict[str, Any]) -> str:
             event.get("registrations_count"),
             themes_json,
             eligibility_json,
-            event["url"],
+            event_url,
             event.get("image_url") or "",
             event.get("image_url") or "",
             now,
@@ -323,6 +433,14 @@ def row_to_event_dict(row: sqlite3.Row) -> dict[str, Any]:
         eligibility = json.loads(row["eligibility_json"] or "[]") if "eligibility_json" in row.keys() else []
     except Exception:
         eligibility = []
+    try:
+        also_listed_on = (
+            json.loads(row["also_listed_on_json"] or "[]")
+            if "also_listed_on_json" in row.keys()
+            else []
+        )
+    except Exception:
+        also_listed_on = []
 
     return {
         "id": row["id"],
@@ -353,6 +471,7 @@ def row_to_event_dict(row: sqlite3.Row) -> dict[str, Any]:
         "registrations_count": row["registrations_count"],
         "themes": themes,
         "eligibility": eligibility,
+        "also_listed_on": also_listed_on,
         "url": row["url"],
         "image_url": row["image_url"],
         "collected_at": row["collected_at"],

@@ -157,6 +157,23 @@ export default function EventDetailDrawer({
                   <dd>{v}</dd>
                 </div>
               ))}
+              {event?.also_listed_on?.length ? (
+                <div style={{ display: "contents" }}>
+                  <dt>Also Listed</dt>
+                  <dd className="also-listed-links">
+                    {event.also_listed_on.map((alt) => (
+                      <a
+                        key={`${alt.source}-${alt.url}`}
+                        href={alt.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {SOURCE_LABELS[alt.source] || alt.source} ↗
+                      </a>
+                    ))}
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </section>
 

@@ -2424,3 +2424,45 @@ button {
     padding: 6px 8px;
   }
 }
+
+/* --- v3 Upgrades: Desktop wrapped category tabs, Also Listed links, Footer feeds --- */
+@media (min-width: 1024px) {
+  .category-tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 6px;
+  }
+}
+
+.also-listed-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.also-listed-links a {
+  color: var(--accent, #0d5c54);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.footer-feeds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: var(--text-muted, #5c6166);
+}
+
+.footer-feeds a {
+  color: var(--accent, #0d5c54);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.footer-feeds a:hover {
+  text-decoration: underline;
+}

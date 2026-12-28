@@ -22,7 +22,7 @@ export default function CollectorDrawer({
     : `Next auto-sync: ${formatTimeUntil(status?.next_run_at)}`;
 
   const actionLabel = collecting
-    ? "Collecting from 12 sources…"
+    ? "Collecting from 22 sources…"
     : actionBusy
     ? isStaticMode
       ? "Reloading snapshot…"
@@ -60,9 +60,9 @@ export default function CollectorDrawer({
             Live Feed &amp; Schedule
           </h2>
           <p className="drawer-summary" id="collector-intro">
-            EventScout automatically polls 12 open event APIs, community calendars, and CFP feeds
-            in the background, deduplicates listings, geocodes venues, and extracts concise
-            summaries.
+            EventScout automatically polls 22 open event APIs, RSS/Atom feeds, community calendars,
+            JSON-LD hubs, and CFP datasets in parallel, deduplicates cross-source listings, geocodes
+            venues, and extracts concise summaries.
           </p>
 
           <div className="collector-kpis" id="collector-kpis">

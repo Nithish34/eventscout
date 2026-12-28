@@ -72,8 +72,11 @@ def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 12.0) ->
 
 
 def _make_fingerprint(title: str, city: str) -> str:
+    from .geo import canonicalize_city
+
     t = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
-    c = re.sub(r"[^a-z0-9]+", "", (city or "online").lower())
+    c_norm = canonicalize_city(city or "online") if city else "online"
+    c = re.sub(r"[^a-z0-9]+", "", c_norm.lower())
     return f"{t[:72]}|{c[:30]}"
 
 
@@ -1396,7 +1399,8 @@ def collect_confs_tech(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
         "general", "data", "python", "javascript", "typescript", "devops",
         "security", "android", "ios", "java", "kotlin", "rust", "golang",
         "ruby", "php", "elixir", "cpp", "graphql", "networking", "ux",
-        "leadership", "tech-comm",
+        "leadership", "tech-comm", "accessibility", "api", "dotnet", "iot",
+        "opensource", "product", "sre", "testing",
     ]
     seen_urls: set[str] = set()
     events: list[dict[str, Any]] = []
@@ -1572,11 +1576,22 @@ def collect_mlh(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             mode = "offline"
 
         loc_raw = strip_html(item.get("location") or "").strip()
-        venue = strip_html(item.get("venueAddress") or "").strip()
+        raw_venue = item.get("venueAddress")
         parts = [p.strip() for p in loc_raw.split(",") if p.strip()]
         city = parts[0] if parts else ""
         state = parts[1] if len(parts) >= 2 else ""
         country = parts[-1] if len(parts) >= 3 else ""
+        if isinstance(raw_venue, dict):
+            v_city = strip_html(str(raw_venue.get("city") or "")).strip()
+            v_state = strip_html(str(raw_venue.get("state") or "")).strip()
+            v_country = strip_html(str(raw_venue.get("country") or "")).strip()
+            city = city or v_city
+            state = state or v_state
+            country = country or v_country
+            venue_bits = [b for b in (v_city, v_state, v_country) if b]
+            venue = ", ".join(venue_bits)
+        else:
+            venue = strip_html(raw_venue or "").strip()
 
         lat, lng, prec = (None, None, "online")
         if mode != "online" and (loc_raw or venue):
@@ -2426,10 +2441,12 @@ def collect_codeforces(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
 # ORCHESTRATOR
 # ---------------------------------------------------------------------------
 def run_collection(trigger: str = "manual") -> dict[str, Any]:
-    """Run all twelve autonomous collectors, persist results, and record run telemetry."""
+    """Run all 22 autonomous collectors concurrently, persist results, and record telemetry."""
     global _is_collecting
     if not _collect_lock.acquire(blocking=False):
         return {"status": "already_running", "message": "A collection run is already in progress."}
+
+    from .collectors_extra import EXTRA_COLLECTORS
 
     _is_collecting = True
     t0 = time.monotonic()
@@ -2453,44 +2470,69 @@ def run_collection(trigger: str = "manual") -> dict[str, Any]:
         ("gdg", collect_gdg),
         ("cncf", collect_cncf),
         ("codeforces", collect_codeforces),
+        *EXTRA_COLLECTORS,
     ]
 
-    try:
-        # Budget of remote Nominatim geocoding requests per run (cache makes repeat runs instant)
-        geocode_budget = [60]
-        for source_name, fn in collectors:
-            st = time.monotonic()
-            added = 0
-            updated = 0
-            fetched = 0
-            status = "ok"
-            err_msg = None
-            try:
-                items = fn(conn, geocode_budget)
-                fetched = len(items)
-                for ev in items:
-                    res = upsert_event(conn, ev)
-                    if res == "added":
-                        added += 1
-                    else:
-                        updated += 1
-                conn.commit()
-            except Exception as exc:
-                status = "error"
-                err_msg = str(exc)[:220]
-                errors.append(f"{source_name}: {err_msg}")
-                logger.exception("Collector %s crashed", source_name)
+    budget_lock = threading.Lock()
+    geocode_budget = [60]
 
-            total_added += added
-            total_updated += updated
-            sources_report[source_name] = {
-                "status": status if fetched > 0 or status == "error" else "empty",
-                "fetched": fetched,
-                "added": added,
-                "updated": updated,
-                "duration_ms": int((time.monotonic() - st) * 1000),
-                "error": err_msg,
-            }
+    def _run_one(source_name: str, fn) -> tuple[str, list[dict[str, Any]], int, str | None]:
+        st = time.monotonic()
+        worker_conn = get_connection()
+        # Lightweight per-worker geocode slice bounded by global budget
+        with budget_lock:
+            slice_amt = min(6, geocode_budget[0])
+            geocode_budget[0] -= slice_amt
+        local_budget = [slice_amt]
+        try:
+            items = fn(worker_conn, local_budget)
+            return source_name, items, int((time.monotonic() - st) * 1000), None
+        except Exception as exc:
+            logger.exception("Collector %s crashed", source_name)
+            return source_name, [], int((time.monotonic() - st) * 1000), str(exc)[:220]
+        finally:
+            if local_budget[0] > 0:
+                with budget_lock:
+                    geocode_budget[0] += local_budget[0]
+            worker_conn.close()
+
+    try:
+        # Execute collectors concurrently; commit all SQLite upserts cleanly on the main thread
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_run_one, name, fn) for name, fn in collectors]
+            for fut in as_completed(futs):
+                source_name, items, dur_ms, err_msg = fut.result()
+                added = 0
+                updated = 0
+                fetched = len(items)
+                status = "error" if err_msg else "ok"
+                if err_msg:
+                    errors.append(f"{source_name}: {err_msg}")
+                else:
+                    try:
+                        for ev in items:
+                            res = upsert_event(conn, ev)
+                            if res == "added":
+                                added += 1
+                            else:
+                                updated += 1
+                        conn.commit()
+                    except Exception as exc:
+                        status = "error"
+                        err_msg = str(exc)[:220]
+                        errors.append(f"{source_name}: {err_msg}")
+                        logger.exception("Persisting %s failed", source_name)
+
+                total_added += added
+                total_updated += updated
+                sources_report[source_name] = {
+                    "status": status if fetched > 0 or status == "error" else "empty",
+                    "fetched": fetched,
+                    "added": added,
+                    "updated": updated,
+                    "duration_ms": dur_ms,
+                    "error": err_msg,
+                }
 
         # Prune events whose latest known date is safely in the past
         cutoff = (datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()

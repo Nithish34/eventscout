@@ -202,6 +202,26 @@ def export_static_data(build_frontend: bool = False) -> dict[str, int]:
         if src.exists():
             shutil.copy2(src, DIST_DIR / "static" / "data" / name)
 
+    # Generate static RSS 2.0 XML feeds, iCalendar (.ics) subscriptions, and changes.json
+    feed_stats = {"rss_feeds": 0, "calendars": 0}
+    try:
+        from backend.feeds import generate_outbound_feeds
+
+        events_for_feeds = full_events
+        if not events_for_feeds and (DIST_DIR / "static" / "data" / "events.json").exists():
+            events_for_feeds = json.loads(
+                (DIST_DIR / "static" / "data" / "events.json").read_text(encoding="utf-8")
+            ).get("events") or []
+        if events_for_feeds:
+            feed_stats = generate_outbound_feeds(
+                events_for_feeds,
+                dist_dir=DIST_DIR,
+                static_data_dir=STATIC_DATA_DIR if full_events else None,
+                generated_at=generated_at,
+            )
+    except Exception as exc:
+        print(f"Warning: could not generate RSS/iCal feeds: {exc}", file=sys.stderr)
+
     # Security, immutable content-hashed Vite assets, and always-fresh ETag revalidation headers
     (DIST_DIR / "_headers").write_text(
         """/*
@@ -226,6 +246,14 @@ def export_static_data(build_frontend: bool = False) -> dict[str, int]:
 
 /static/data/*.json
   Cache-Control: public, max-age=0, must-revalidate
+
+/feeds/*.xml
+  Content-Type: application/rss+xml; charset=utf-8
+  Cache-Control: public, max-age=0, must-revalidate
+
+/calendars/*.ics
+  Content-Type: text/calendar; charset=utf-8
+  Cache-Control: public, max-age=0, must-revalidate
 """,
         encoding="utf-8",
     )
@@ -239,12 +267,13 @@ def export_static_data(build_frontend: bool = False) -> dict[str, int]:
         "events_json_bytes": events_bytes,
         "descriptions_json_bytes": desc_bytes,
         "frontend_built": FRONTEND_DIST_DIR.exists(),
+        **feed_stats,
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Cloudflare static bundle for EventScout.")
-    parser.add_argument("--collect", action="store_true", help="Run live 12-source collection before exporting.")
+    parser.add_argument("--collect", action="store_true", help="Run live 22-source collection before exporting.")
     parser.add_argument(
         "--skip-frontend",
         action="store_true",
@@ -255,7 +284,7 @@ def main() -> None:
     init_db()
     if args.collect:
         _seed_geocode_cache()
-        print("Running autonomous 12-source collection...")
+        print("Running autonomous 22-source collection...")
         report = run_collection(trigger="github_actions")
         _persist_geocode_cache()
         print(json.dumps(report, indent=2))

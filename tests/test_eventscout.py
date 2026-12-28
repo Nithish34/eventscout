@@ -824,5 +824,161 @@ class TestCoveragePagination(unittest.TestCase):
         self.assertEqual(len(de_out), 2)
 
 
+class TestV3Upgrades(unittest.TestCase):
+    def test_geo_canonicalization_and_backfill(self):
+        from backend.geo import canonicalize_city, canonicalize_country
+
+        self.assertEqual(canonicalize_city("Bangalore"), "Bengaluru")
+        self.assertEqual(canonicalize_city("Delhi"), "New Delhi")
+        self.assertEqual(canonicalize_city("Gurgaon"), "Gurugram")
+        self.assertEqual(canonicalize_country("U.S.A."), "United States")
+        self.assertEqual(canonicalize_country("United States of America"), "United States")
+        self.assertEqual(canonicalize_country("U.K."), "United Kingdom")
+        self.assertEqual(canonicalize_country("", state="Tamil Nadu"), "India")
+        self.assertEqual(canonicalize_country("", city="Bengaluru"), "India")
+
+    def test_rss_atom_jsonld_and_ccfddl_parsers(self):
+        from backend.collectors_extra import (
+            parse_ccfddl_yaml,
+            parse_jsonld_events,
+            parse_rss_or_atom,
+        )
+
+        rss = """<rss><channel><item><title>HackQuest CTF</title><link>https://example.com/h</link><description>CTF in Trichy</description><category>CTF</category></item></channel></rss>"""
+        parsed_rss = parse_rss_or_atom(rss)
+        self.assertEqual(len(parsed_rss), 1)
+        self.assertEqual(parsed_rss[0]["title"], "HackQuest CTF")
+
+        atom = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>IndiaFOSS</title><link rel="alternate" href="https://foss.example"/><content>Open source conf</content><author><name>FOSS United</name></author></entry></feed>"""
+        parsed_atom = parse_rss_or_atom(atom)
+        self.assertEqual(len(parsed_atom), 1)
+        self.assertEqual(parsed_atom[0]["author"], "FOSS United")
+
+        html_doc = '<script type="application/ld+json">{"@graph":[{"@type":"Event","name":"AI Meetup","url":"https://m.example"}]}</script>'
+        evs = parse_jsonld_events(html_doc)
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["name"], "AI Meetup")
+
+        yml = """- title: AAAI
+  description: AAAI Conference on AI
+  sub: AI
+  rank:
+    ccf: A
+  confs:
+  - year: 2027
+    id: aaai27
+    link: https://aaai.org/2027
+    timeline:
+    - deadline: '2027-08-15 23:59:59'
+    date: February 10-15, 2027
+    place: Singapore
+"""
+        confs = parse_ccfddl_yaml(yml)
+        self.assertEqual(len(confs), 1)
+        self.assertEqual(confs[0]["ccf"], "A")
+        self.assertEqual(confs[0]["confs"][0]["deadlines"], ["2027-08-15 23:59:59"])
+
+    def test_cross_source_dedup_records_also_listed_on(self):
+        from backend.db import row_to_event_dict
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "dedup.db"
+            init_db(dbp)
+            conn = get_connection(dbp)
+            try:
+                base = {
+                    "external_key": "unstop:1",
+                    "fingerprint": "uecbuildfesthackathon2027|pune",
+                    "source": "unstop",
+                    "title": "UEC BuildFest Hackathon 2027",
+                    "category": "hackathon",
+                    "mode": "offline",
+                    "summary": "Build AI tools in 36 hours.",
+                    "raw_description": "Build AI tools in 36 hours in Pune.",
+                    "city": "Pune",
+                    "state": "Maharashtra",
+                    "country": "",
+                    "location_display": "Pune, Maharashtra",
+                    "url": "https://unstop.com/hackathons/uec?utm_source=test",
+                }
+                dup = {
+                    **base,
+                    "external_key": "devfolio:99",
+                    "fingerprint": "uecbuildfesthackathon2027|online",
+                    "source": "devfolio",
+                    "city": "",
+                    "url": "https://uec.devfolio.co/",
+                }
+                self.assertEqual(upsert_event(conn, base), "added")
+                self.assertEqual(upsert_event(conn, dup), "updated")
+                conn.commit()
+                rows = conn.execute("SELECT * FROM events WHERE is_active = 1").fetchall()
+                self.assertEqual(len(rows), 1)
+                ev = row_to_event_dict(rows[0])
+                self.assertEqual(ev["country"], "India")
+                self.assertEqual(len(ev["also_listed_on"]), 1)
+                self.assertEqual(ev["also_listed_on"][0]["source"], "devfolio")
+            finally:
+                conn.close()
+
+    def test_summarizer_penalizes_deliverable_boilerplate(self):
+        from backend.summarizer import build_summary
+
+        raw = (
+            "All simulation files, technical documentation, hardware prototypes and presentation slides must be submitted before the deadline. "
+            "Teams must submit their final deliverables before the submission deadline.\n"
+            "CHEM-HACK 27 brings chemical engineering students together to design sustainable process prototypes and green catalysis solutions."
+        )
+        summary = build_summary(
+            title="CHEM-HACK '27",
+            category="hackathon",
+            mode="offline",
+            raw_text=raw,
+            location_display="Chennai, India",
+        )
+        self.assertIn("sustainable process", summary.lower())
+        self.assertNotIn("final deliverables", summary.lower())
+
+    def test_outbound_rss_and_ics_generation(self):
+        import xml.etree.ElementTree as ET
+        from backend.feeds import generate_outbound_feeds
+
+        sample = [
+            {
+                "id": 1,
+                "external_key": "ctftime:100",
+                "source": "ctftime",
+                "title": "Sample CTF 2027",
+                "category": "ctf",
+                "mode": "online",
+                "summary": "Jeopardy cybersecurity CTF.",
+                "location_display": "Online",
+                "country": "",
+                "start_date": "2027-02-01",
+                "end_date": "2027-02-02",
+                "deadline_date": "2027-02-01",
+                "url": "https://ctftime.org/event/100",
+                "collected_at": "2026-12-28T05:00:00+00:00",
+            }
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            dist = Path(td)
+            (dist / "static" / "data").mkdir(parents=True)
+            stats = generate_outbound_feeds(sample, dist)
+            self.assertEqual(stats["rss_feeds"], 6)
+            self.assertEqual(stats["calendars"], 4)
+            # Validate RSS parses as well-formed XML
+            root = ET.fromstring((dist / "feeds" / "ctf.xml").read_text(encoding="utf-8"))
+            self.assertEqual(root.tag, "rss")
+            # Validate ICS structure
+            ics = (dist / "calendars" / "ctf.ics").read_text(encoding="utf-8")
+            self.assertIn("BEGIN:VCALENDAR", ics)
+            self.assertIn("BEGIN:VEVENT", ics)
+            self.assertIn("Sample CTF 2027", ics)
+            # Validate changes.json
+            changes = (dist / "static" / "data" / "changes.json").read_text(encoding="utf-8")
+            self.assertIn("new_event_ids", changes)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

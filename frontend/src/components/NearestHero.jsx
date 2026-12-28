@@ -43,7 +43,7 @@ export default function NearestHero({
           </span>
           <span className="eyebrow-sep" aria-hidden="true">·</span>
           <span className="eyebrow-note" id="nearest-scope-note">
-            {ev ? `Via ${SOURCE_LABELS[ev.source] || ev.source}` : "Auto-collected from 12 live sources"}
+            {ev ? `Via ${SOURCE_LABELS[ev.source] || ev.source}` : "Auto-collected from 22 live sources"}
           </span>
         </div>
 

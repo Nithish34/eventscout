@@ -744,11 +744,21 @@ export default function App() {
           <div>
             <strong className="footer-brand">EventScout</strong>
             <p className="footer-copy">
-              Autonomously aggregates public listings from 12 open sources — Unstop, Devfolio,
-              Devpost, MLH, HackerEarth, Luma, Dev.events, GDG, CNCF, Codeforces, WikiCFP, and
-              Confs.tech — on a rolling schedule. Every event displays a grounded summary extracted
-              directly from its source.
+              Autonomously aggregates public listings from 22 open sources — APIs, RSS/Atom feeds,
+              GitHub CFP datasets, and JSON-LD hubs — on a rolling schedule. Every event displays a
+              grounded summary extracted directly from its source.
             </p>
+            <div className="footer-feeds" aria-label="Subscription feeds">
+              <a href="/feeds/all.xml" target="_blank" rel="noopener noreferrer">RSS Feed</a>
+              <span aria-hidden="true">·</span>
+              <a href="/calendars/all.ics" target="_blank" rel="noopener noreferrer">Calendar (.ics)</a>
+              <span aria-hidden="true">·</span>
+              <a href="/calendars/india.ics" target="_blank" rel="noopener noreferrer">India (.ics)</a>
+              <span aria-hidden="true">·</span>
+              <a href="/feeds/ctf.xml" target="_blank" rel="noopener noreferrer">CTFs RSS</a>
+              <span aria-hidden="true">·</span>
+              <a href="/feeds/paper_presentation.xml" target="_blank" rel="noopener noreferrer">CFPs RSS</a>
+            </div>
           </div>
           <div className="footer-meta">
             <span>Your coordinates stay in your browser.</span>

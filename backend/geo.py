@@ -579,3 +579,190 @@ def resolve_user_query(query: str, conn=None) -> dict[str, Any] | None:
             "precision": "country",
         }
     return None
+
+
+_COUNTRY_ALIASES: dict[str, str] = {
+    "in": "India",
+    "ind": "India",
+    "india": "India",
+    "bharat": "India",
+    "us": "United States",
+    "usa": "United States",
+    "u s a": "United States",
+    "united states": "United States",
+    "united states of america": "United States",
+    "uk": "United Kingdom",
+    "u k": "United Kingdom",
+    "gb": "United Kingdom",
+    "gbr": "United Kingdom",
+    "england": "United Kingdom",
+    "scotland": "United Kingdom",
+    "wales": "United Kingdom",
+    "great britain": "United Kingdom",
+    "united kingdom": "United Kingdom",
+    "uae": "United Arab Emirates",
+    "u a e": "United Arab Emirates",
+    "united arab emirates": "United Arab Emirates",
+    "sg": "Singapore",
+    "singapore": "Singapore",
+    "de": "Germany",
+    "germany": "Germany",
+    "deutschland": "Germany",
+    "fr": "France",
+    "france": "France",
+    "ca": "Canada",
+    "canada": "Canada",
+    "au": "Australia",
+    "australia": "Australia",
+    "jp": "Japan",
+    "japan": "Japan",
+    "cn": "China",
+    "china": "China",
+    "nl": "Netherlands",
+    "netherlands": "Netherlands",
+    "the netherlands": "Netherlands",
+    "it": "Italy",
+    "italy": "Italy",
+    "es": "Spain",
+    "spain": "Spain",
+    "ch": "Switzerland",
+    "switzerland": "Switzerland",
+    "kr": "South Korea",
+    "korea": "South Korea",
+    "republic of korea": "South Korea",
+    "south korea": "South Korea",
+    "se": "Sweden",
+    "sweden": "Sweden",
+    "pl": "Poland",
+    "poland": "Poland",
+    "br": "Brazil",
+    "brazil": "Brazil",
+    "id": "Indonesia",
+    "indonesia": "Indonesia",
+    "pk": "Pakistan",
+    "pakistan": "Pakistan",
+    "my": "Malaysia",
+    "malaysia": "Malaysia",
+    "vn": "Vietnam",
+    "vietnam": "Vietnam",
+    "th": "Thailand",
+    "thailand": "Thailand",
+    "ie": "Ireland",
+    "ireland": "Ireland",
+    "pt": "Portugal",
+    "portugal": "Portugal",
+    "at": "Austria",
+    "austria": "Austria",
+    "be": "Belgium",
+    "belgium": "Belgium",
+    "cz": "Czech Republic",
+    "czechia": "Czech Republic",
+    "czech republic": "Czech Republic",
+    "fi": "Finland",
+    "finland": "Finland",
+    "no": "Norway",
+    "norway": "Norway",
+    "dk": "Denmark",
+    "denmark": "Denmark",
+    "tr": "Turkey",
+    "turkiye": "Turkey",
+    "turkey": "Turkey",
+    "mx": "Mexico",
+    "mexico": "Mexico",
+    "tw": "Taiwan",
+    "taiwan": "Taiwan",
+    "hk": "Hong Kong",
+    "hong kong": "Hong Kong",
+    "nz": "New Zealand",
+    "new zealand": "New Zealand",
+}
+
+_INDIAN_STATES = {
+    "andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh",
+    "delhi", "nct of delhi", "new delhi", "goa", "gujarat", "haryana",
+    "himachal pradesh", "jammu and kashmir", "jharkhand", "karnataka", "kerala",
+    "ladakh", "madhya pradesh", "maharashtra", "manipur", "meghalaya", "mizoram",
+    "nagaland", "odisha", "orissa", "puducherry", "pondicherry", "punjab",
+    "rajasthan", "sikkim", "tamil nadu", "tamilnadu", "telangana", "tripura",
+    "uttar pradesh", "uttarakhand", "west bengal", "chandigarh",
+}
+
+_CITY_ALIASES: dict[str, str] = {
+    "bangalore": "Bengaluru",
+    "bangalore urban": "Bengaluru",
+    "bengaluru": "Bengaluru",
+    "bombay": "Mumbai",
+    "madras": "Chennai",
+    "calcutta": "Kolkata",
+    "delhi": "New Delhi",
+    "new delhi": "New Delhi",
+    "gurgaon": "Gurugram",
+    "trivandrum": "Thiruvananthapuram",
+    "cochin": "Kochi",
+    "trichy": "Tiruchirappalli",
+    "mysore": "Mysuru",
+    "mangalore": "Mangaluru",
+    "calicut": "Kozhikode",
+    "pondicherry": "Puducherry",
+    "baroda": "Vadodara",
+    "poona": "Pune",
+    "vizag": "Visakhapatnam",
+    "benares": "Varanasi",
+    "san fran": "San Francisco",
+    "sf": "San Francisco",
+    "nyc": "New York",
+}
+
+
+def canonicalize_city(city: str) -> str:
+    """Normalize common metro aliases (e.g. Bangalore->Bengaluru, Delhi->New Delhi)."""
+    raw = (city or "").strip()
+    if not raw:
+        return ""
+    key = normalize_place(raw)
+    if key in _CITY_ALIASES:
+        return _CITY_ALIASES[key]
+    return raw
+
+
+def canonicalize_country(
+    country: str = "",
+    state: str = "",
+    city: str = "",
+    raw_location: str = "",
+) -> str:
+    """Normalize country names and backfill missing countries from state/city/KNOWN_PLACES."""
+    raw = (country or "").strip().strip(".,; ")
+    if raw:
+        norm = re.sub(r"\s+", " ", re.sub(r"[.\-]+", " ", raw.lower())).strip()
+        if norm in _COUNTRY_ALIASES:
+            return _COUNTRY_ALIASES[norm]
+        return raw
+
+    # Infer India from Indian state names
+    if state and normalize_place(state) in _INDIAN_STATES:
+        return "India"
+
+    # Infer from trailing token in raw_location (e.g. "Bengaluru, India" or "Boston, USA")
+    if raw_location:
+        parts = [p.strip() for p in re.split(r"[,;/]", raw_location) if p.strip()]
+        if parts:
+            last_norm = normalize_place(parts[-1])
+            if last_norm in _COUNTRY_ALIASES:
+                return _COUNTRY_ALIASES[last_norm]
+            if last_norm in _INDIAN_STATES:
+                return "India"
+
+    # Infer from KNOWN_PLACES dictionary match
+    for candidate in (city, raw_location):
+        if not candidate:
+            continue
+        match = lookup_known_place(candidate)
+        if match is not None and "," in match[2]:
+            tail = normalize_place(match[2].split(",")[-1])
+            if tail in _COUNTRY_ALIASES:
+                return _COUNTRY_ALIASES[tail]
+            return match[2].split(",")[-1].strip()
+
+    return ""
+
