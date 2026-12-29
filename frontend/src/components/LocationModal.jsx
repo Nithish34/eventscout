@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { geocodeLocationApi, geocodeNominatimBrowser } from "../services/api";
+import { geocodeTomTom, hasTomTomKey } from "../services/tomtom";
 import { matchKnownPlace } from "../utils/geo";
 
 export default function LocationModal({
@@ -30,6 +31,9 @@ export default function LocationModal({
         resolved = await geocodeLocationApi(trimmed);
       } else {
         resolved = matchKnownPlace(trimmed, knownPlaces || {});
+        if (!resolved && hasTomTomKey()) {
+          resolved = await geocodeTomTom(trimmed).catch(() => null);
+        }
         if (!resolved) {
           resolved = await geocodeNominatimBrowser(trimmed);
         }

@@ -1085,5 +1085,70 @@ class TestV4MapAndFilters(unittest.TestCase):
                 self.assertEqual(res["counts_by_country"]["United States"], 1)
 
 
+class TestTomTomIntegration(unittest.TestCase):
+    def test_geocode_tomtom_skipped_without_key(self):
+        from unittest.mock import patch
+        from backend.geo import geocode_tomtom
+
+        with patch.dict(os.environ, {"TOMTOM_API_KEY": ""}, clear=False):
+            self.assertIsNone(geocode_tomtom("Chennai Institute of Technology"))
+
+    def test_geocode_tomtom_parses_poi_and_caches(self):
+        import io
+        import json
+        from unittest.mock import MagicMock, patch
+        from backend.geo import geocode_tomtom
+
+        fake_resp = {
+            "results": [
+                {
+                    "type": "POI",
+                    "poi": {"name": "IIT Madras Research Park"},
+                    "address": {
+                        "municipality": "Chennai",
+                        "countrySubdivision": "Tamil Nadu",
+                        "country": "India",
+                    },
+                    "position": {"lat": 12.9901, "lon": 80.2432},
+                }
+            ]
+        }
+
+        mock_cm = MagicMock()
+        mock_cm.__enter__.return_value = io.BytesIO(json.dumps(fake_resp).encode("utf-8"))
+        mock_cm.__exit__.return_value = False
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "tt_geo.db"
+            init_db(dbp)
+            conn = get_connection(dbp)
+            try:
+                with patch.dict(os.environ, {"TOMTOM_API_KEY": "fake-test-key"}, clear=False):
+                    with patch("backend.geo.urllib.request.urlopen", return_value=mock_cm) as m_open:
+                        res = geocode_tomtom("IIT Madras Research Park", conn=conn)
+                        self.assertIsNotNone(res)
+                        self.assertEqual(res["precision"], "venue")
+                        self.assertAlmostEqual(res["latitude"], 12.9901, places=4)
+                        self.assertEqual(res["display_name"], "IIT Madras Research Park, Chennai")
+                        self.assertEqual(m_open.call_count, 1)
+
+                        # Second lookup hits SQLite cache without network call
+                        cached = geocode_tomtom("IIT Madras Research Park", conn=conn)
+                        self.assertEqual(cached["latitude"], res["latitude"])
+                        self.assertEqual(m_open.call_count, 1)
+            finally:
+                conn.close()
+
+    def test_frontend_uses_env_var_and_no_hardcoded_key(self):
+        root = Path(__file__).resolve().parent.parent
+        tt_js = (root / "frontend" / "src" / "services" / "tomtom.js").read_text(encoding="utf-8")
+        self.assertIn("import.meta.env.VITE_TOMTOM_API_KEY", tt_js)
+        self.assertIn("api.tomtom.com/routing/1/calculateRoute", tt_js)
+        self.assertIn("api.tomtom.com/map/1/tile/basic/", tt_js)
+        self.assertIn("api.tomtom.com/traffic/map/4/tile/flow/relative0/", tt_js)
+        wf = (root / ".github" / "workflows" / "collect-events.yml").read_text(encoding="utf-8")
+        self.assertIn("secrets.TOMTOM_API_KEY", wf)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

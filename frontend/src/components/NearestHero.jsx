@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { CATEGORY_SINGULAR_LABELS, MODE_LABELS, SOURCE_LABELS } from "../constants";
+import { formatDuration, formatRoadDistance } from "../services/tomtom";
 import { formatDistance, formatIsoDate } from "../utils/format";
 import HeroMap from "./HeroMap";
 
@@ -18,18 +19,24 @@ export default function NearestHero({
   onOpenEventDetail,
   onToggleSave,
   onExpandMap,
+  onRouteEvent,
 }) {
   const [focusReq, setFocusReq] = useState(null);
+  const [nearestRoute, setNearestRoute] = useState(null);
   const showGpsBanner = location.kind === "default" && !gpsBannerDismissed;
 
   const ev = nearestEvent;
+  const activeRoute =
+    ev && nearestRoute && nearestRoute.eventId === ev.id ? nearestRoute : null;
   const catName = ev ? CATEGORY_SINGULAR_LABELS[ev.category] || ev.category : "Syncing";
   const distText = ev
     ? ev.distance_km != null && ev.mode !== "online"
-      ? (() => {
-          const dfmt = formatDistance(ev.distance_km, ev.geo_precision);
-          return dfmt === "In your city" ? dfmt : `${dfmt} away`;
-        })()
+      ? activeRoute
+        ? `${formatRoadDistance(activeRoute.distanceKm)} road`
+        : (() => {
+            const dfmt = formatDistance(ev.distance_km, ev.geo_precision);
+            return dfmt === "In your city" ? dfmt : `${dfmt} away`;
+          })()
       : "Online"
     : "—";
   const canLocate = Boolean(
@@ -59,6 +66,12 @@ export default function NearestHero({
 
         <div className="nearest-stats" id="nearest-stats">
           <span className="distance-pill" id="nearest-distance">{distText}</span>
+          {activeRoute ? (
+            <span className="eta-pill" id="nearest-eta">
+              {formatDuration(activeRoute.durationSeconds)} drive
+              {activeRoute.trafficDelayMin > 0 ? ` (+${activeRoute.trafficDelayMin}m)` : ""}
+            </span>
+          ) : null}
           <span className="cat-badge" id="nearest-category" data-cat={ev?.category || ""}>
             {catName}
           </span>
@@ -162,6 +175,8 @@ export default function NearestHero({
         onOpenEventDetail={onOpenEventDetail}
         onToggleSave={onToggleSave}
         onExpandMap={onExpandMap}
+        onRouteEvent={onRouteEvent}
+        onNearestRouteChange={setNearestRoute}
       />
     </section>
   );

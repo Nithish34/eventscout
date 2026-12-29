@@ -99,6 +99,7 @@ export default function App() {
   const [filters, setFilters] = useState(initialHydration.filters);
   const [mapBounds, setMapBounds] = useState(initialHydration.mapBounds || null);
   const [highlightedEventId, setHighlightedEventId] = useState(null);
+  const [routeEventRequest, setRouteEventRequest] = useState(null);
   const [view, setView] = useState(initialHydration.view);
   const [savedIds, setSavedIds] = useState(() => loadSavedIds());
   const [savedOnly, setSavedOnly] = useState(false);
@@ -505,6 +506,20 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleRouteEvent = useCallback((ev, mode = "car") => {
+    if (!ev) return;
+    setActiveDetailEvent(null);
+    setView("map");
+    setRouteEventRequest({ ev, mode, nonce: Date.now() });
+    setTimeout(() => {
+      document.getElementById("results-summary")?.scrollIntoView({ behavior: "smooth" });
+    }, 60);
+  }, []);
+
+  const handleClearRouteRequest = useCallback(() => {
+    setRouteEventRequest(null);
+  }, []);
+
   const pollUntilSyncDone = useCallback(() => {
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     let attempts = 0;
@@ -648,6 +663,7 @@ export default function App() {
             setView("map");
             document.getElementById("results-summary")?.scrollIntoView({ behavior: "smooth" });
           }}
+          onRouteEvent={handleRouteEvent}
         />
 
         <SearchAndFilters
@@ -711,6 +727,8 @@ export default function App() {
           savedOnly={savedOnly}
           savedIds={savedIds}
           mapBounds={mapBounds}
+          routeEventRequest={routeEventRequest}
+          onClearRouteRequest={handleClearRouteRequest}
           onSelectCategory={(cat) => handleChangeFilter("category", cat)}
           onChangeMapBounds={setMapBounds}
           onRequestGps={requestBrowserGps}
@@ -865,6 +883,7 @@ export default function App() {
         isSaved={Boolean(activeDetailEvent && savedIds.has(activeDetailEvent.id))}
         onClose={() => setActiveDetailEvent(null)}
         onToggleSave={handleToggleSave}
+        onShowRouteOnMap={handleRouteEvent}
         onToast={showToast}
       />
 

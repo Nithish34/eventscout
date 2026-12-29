@@ -37,6 +37,8 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       - name: Collect live events and rebuild static data
+        env:
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: python3 scripts/build_pages.py --collect
 
       - name: Commit updated snapshot to main

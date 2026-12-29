@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -433,6 +434,69 @@ def lookup_country_centroid(text: str) -> tuple[float, float, str] | None:
     return None
 
 
+def geocode_tomtom(query: str, conn=None) -> dict[str, Any] | None:
+    """Geocode via TomTom Search API when TOMTOM_API_KEY is set, with SQLite caching."""
+    api_key = os.environ.get("TOMTOM_API_KEY", "").strip()
+    if not api_key:
+        return None
+    q = (query or "").strip()
+    if len(q) < 2:
+        return None
+    key = normalize_place(q)
+
+    if conn is not None:
+        cached = get_cached_geocode(conn, key)
+        if cached is not None:
+            if cached["latitude"] is None:
+                return None
+            return cached
+
+    url = (
+        f"https://api.tomtom.com/search/2/geocode/{urllib.parse.quote(q)}.json?"
+        + urllib.parse.urlencode({"key": api_key, "limit": "1"})
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "EventScout/1.0 (autonomous event discovery app)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+    results = data.get("results") or []
+    if not results:
+        return None
+
+    top = results[0]
+    pos = top.get("position") or {}
+    try:
+        lat = float(pos["lat"])
+        lng = float(pos["lon"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+    addr = top.get("address") or {}
+    poi_name = (top.get("poi") or {}).get("name")
+    primary = poi_name or addr.get("streetName") or addr.get("municipalitySubdivision") or addr.get("municipality")
+    city_part = addr.get("municipality") if addr.get("municipality") and addr.get("municipality") != primary else None
+    region_part = addr.get("countrySubdivision") or addr.get("country")
+    parts = [p for p in (primary, city_part or region_part) if p]
+    short_display = ", ".join(parts[:2]) if len(parts) >= 2 else (addr.get("freeformAddress") or q)
+    precision = "venue" if top.get("type") in ("Point Address", "POI", "Address Range") else "city"
+
+    result = {
+        "display_name": short_display,
+        "latitude": lat,
+        "longitude": lng,
+        "precision": precision,
+    }
+    if conn is not None:
+        set_cached_geocode(conn, key, short_display, lat, lng, precision)
+    return result
+
+
 def geocode_nominatim(query: str, conn=None) -> dict[str, Any] | None:
     """Geocode via OpenStreetMap Nominatim with persistent SQLite caching & 1.1s rate limiting."""
     global _last_nominatim_ts
@@ -512,7 +576,7 @@ def resolve_event_coordinates(
     if match is not None:
         return match[0], match[1], match[3]
 
-    # 2. Check SQLite cache or remote Nominatim (bounded during collection)
+    # 2. Check SQLite cache or remote geocoder (TomTom if key set, then Nominatim fallback)
     query_parts = [p for p in [city, state, country] if p and p.lower() not in ("online", "global", "virtual", "tba")]
     query = ", ".join(query_parts) if query_parts else raw_location
     if query and not any(tok in query.lower() for tok in ("online", "virtual", "worldwide", "anywhere")):
@@ -523,11 +587,11 @@ def resolve_event_coordinates(
                 return cached["latitude"], cached["longitude"], cached["precision"]
         if allow_remote and isinstance(budget, list) and budget[0] > 0:
             budget[0] -= 1
-            remote = geocode_nominatim(query, conn=conn)
+            remote = geocode_tomtom(query, conn=conn) or geocode_nominatim(query, conn=conn)
             if remote is not None:
                 return remote["latitude"], remote["longitude"], remote["precision"]
         elif allow_remote and budget is None:
-            remote = geocode_nominatim(query, conn=conn)
+            remote = geocode_tomtom(query, conn=conn) or geocode_nominatim(query, conn=conn)
             if remote is not None:
                 return remote["latitude"], remote["longitude"], remote["precision"]
 
@@ -565,8 +629,8 @@ def resolve_user_query(query: str, conn=None) -> dict[str, Any] | None:
             "longitude": known[1],
             "precision": known[3],
         }
-    # Fallback to Nominatim (cached)
-    remote = geocode_nominatim(q, conn=conn)
+    # Fallback to TomTom (if configured) then Nominatim (cached)
+    remote = geocode_tomtom(q, conn=conn) or geocode_nominatim(q, conn=conn)
     if remote is not None:
         return remote
     # Country fallback

@@ -1,3 +1,9 @@
+import {
+  getTomTomTileUrl,
+  getTomTomTrafficFlowUrl,
+  hasTomTomKey,
+} from "./services/tomtom";
+
 export const CATEGORY_LABELS = {
   all: "All",
   hackathon: "Hackathons",
@@ -164,24 +170,59 @@ export const FILTER_PRESETS = [
   },
 ];
 
-export const BASEMAPS = {
+export const FALLBACK_BASEMAPS = {
   light: {
     label: "Light",
     base: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     overlay:
       "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
     maxZoom: 16,
+    attribution: "© Esri",
   },
   street: {
     label: "Street",
     base: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
     overlay: null,
     maxZoom: 19,
+    attribution: "© OpenStreetMap",
   },
   dark: {
     label: "Dark",
     base: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
     overlay: null,
     maxZoom: 19,
+    attribution: "© CARTO",
   },
 };
+
+export const TRAFFIC_OVERLAY_URL = hasTomTomKey() ? getTomTomTrafficFlowUrl() : null;
+
+export const BASEMAPS = hasTomTomKey()
+  ? {
+      light: {
+        label: "Light",
+        base: getTomTomTileUrl("main"),
+        overlay: null,
+        maxZoom: 18,
+        attribution: "© TomTom",
+        isTomTom: true,
+      },
+      street: {
+        label: "Traffic",
+        base: getTomTomTileUrl("main"),
+        overlay: getTomTomTrafficFlowUrl(),
+        maxZoom: 18,
+        attribution: "© TomTom",
+        isTomTom: true,
+        hasTraffic: true,
+      },
+      dark: {
+        label: "Dark",
+        base: getTomTomTileUrl("night"),
+        overlay: null,
+        maxZoom: 18,
+        attribution: "© TomTom",
+        isTomTom: true,
+      },
+    }
+  : FALLBACK_BASEMAPS;
