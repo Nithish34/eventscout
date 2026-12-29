@@ -105,6 +105,9 @@ export default function EventDetailDrawer({
     } else {
       stripParts.push("Online · Participate from anywhere");
     }
+    if (event.mode !== "online" && event.venue && event.venue !== event.city) {
+      stripParts.push(event.venue.length > 48 ? `${event.venue.slice(0, 48)}…` : event.venue);
+    }
     if (event.date_display) stripParts.push(event.date_display);
   }
 
@@ -134,7 +137,11 @@ export default function EventDetailDrawer({
     if (event.registrations_count > 0) {
       dlRows.push(["Registrations", event.registrations_count.toLocaleString()]);
     }
-    if (event.geo_precision === "country") {
+    if (event.geo_precision === "venue") {
+      dlRows.push(["Map Pin", "Verified venue/campus coordinates"]);
+    } else if (event.geo_precision === "city") {
+      dlRows.push(["Map Pin", "Approximate city-level pin — confirm exact hall on source page"]);
+    } else if (event.geo_precision === "country") {
       dlRows.push([
         "Location Note",
         "Approximate country-level pin — verify exact venue on original page",
@@ -344,9 +351,15 @@ export default function EventDetailDrawer({
                   turn-by-turn navigation.
                 </p>
               )}
-              {event?.geo_precision === "city" ? (
+              {event?.geo_precision === "venue" ? (
                 <p className="drawer-route-note">
-                  Routed to city center — verify exact venue street address on the official page.
+                  Verified venue pin
+                  {event.venue ? ` · Routing to ${event.venue}` : ""}.
+                </p>
+              ) : event?.geo_precision === "city" ? (
+                <p className="drawer-route-note">
+                  City-level pin only — external Directions searches by venue/campus name; verify
+                  exact hall on the official page.
                 </p>
               ) : null}
             </section>

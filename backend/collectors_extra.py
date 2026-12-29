@@ -347,8 +347,9 @@ def collect_knowafest(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             raw_location=f"{venue}, {city}, {state}, India" if city else organizer,
             mode=mode,
             conn=conn,
-            allow_remote=False,
+            allow_remote=geocode_budget[0] > 0,
             budget=geocode_budget,
+            organizer=organizer,
         )
 
         slug = urllib.parse.urlsplit(url).path.rstrip("/").split("/")[-1][:80]
@@ -1223,8 +1224,9 @@ def collect_meetup(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 raw_location=f"{venue}, {city}, {state}, India" if venue else f"{city}, India",
                 mode=mode,
                 conn=conn,
-                allow_remote=False,
+                allow_remote=geocode_budget[0] > 0,
                 budget=geocode_budget,
+                organizer=organizer,
             )
             category = c.classify_category(title, default="meetup", desc=raw_desc[:350])
             is_paid, fee_note = c._reconcile_fee_and_text(raw_desc, None)

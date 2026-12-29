@@ -25,9 +25,13 @@ function buildPopupHtml(ev, isSaved, origin) {
   const showDir = isRoutableEvent(ev);
   const dateLabel =
     ev.date_display || (ev.deadline_date ? `Due ${formatIsoDate(ev.deadline_date)}` : "");
+  const locPart =
+    ev.venue && ev.venue !== ev.city && ev.geo_precision === "venue"
+      ? ev.venue.slice(0, 42)
+      : ev.city || ev.location_display;
   const metaParts = [
     formatDistance(ev.distance_km, ev.geo_precision),
-    ev.city || ev.location_display,
+    locPart,
     dateLabel,
   ].filter(Boolean);
 

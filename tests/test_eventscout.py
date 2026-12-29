@@ -1149,6 +1149,109 @@ class TestTomTomIntegration(unittest.TestCase):
         wf = (root / ".github" / "workflows" / "collect-events.yml").read_text(encoding="utf-8")
         self.assertIn("secrets.TOMTOM_API_KEY", wf)
 
+    def test_sri_eshwar_resolves_to_campus_not_coimbatore_center(self):
+        lat, lng, prec = resolve_event_coordinates(
+            venue="Sri Eshwar College of Engineering",
+            city="Coimbatore",
+            state="Tamil Nadu",
+            country="India",
+            organizer="Sri Eshwar College of Engineering (SECE)",
+            mode="hybrid",
+        )
+        self.assertEqual(prec, "venue")
+        self.assertAlmostEqual(lat, 10.827833, places=3)
+        self.assertAlmostEqual(lng, 77.060981, places=3)
+        # Must NOT return downtown Coimbatore (11.0168, 76.9558)
+        self.assertGreater(haversine_km(lat, lng, 11.0168, 76.9558), 18.0)
+
+    def test_strict_poi_matcher_rejects_false_positives(self):
+        from backend.geo import _extract_venue_query, _is_confident_poi_match, _is_country_level_hit
+
+        # True match
+        self.assertTrue(
+            _is_confident_poi_match(
+                "Sri Eshwar College of Engineering",
+                "Sri Eshwar College of Engineering",
+                "Kinathukadavu Kattampatti Road, Kondampatty, Pollachi 641202, Tamil Nadu",
+                10.827833,
+                77.060981,
+                city_coords=(11.0168, 76.9558),
+            )
+        )
+        # False positives caught during audit
+        self.assertFalse(
+            _is_confident_poi_match(
+                "Chandigarh University",
+                "Panjab University",
+                "Sector 14, Chandigarh, India",
+                30.7605,
+                76.7685,
+                city_coords=(30.7333, 76.7794),
+            )
+        )
+        self.assertFalse(
+            _is_confident_poi_match(
+                "KPR Institute of Engineering and Technology",
+                "Covai Institute Of Engineering and Technology",
+                "Coimbatore, Tamil Nadu",
+                10.9949,
+                76.7721,
+                city_coords=(11.0168, 76.9558),
+            )
+        )
+        self.assertFalse(
+            _is_confident_poi_match(
+                "Ekiti State University",
+                "Access Bank Ekiti State University Branch",
+                "Ado Ekiti, Nigeria",
+                7.62,
+                5.22,
+            )
+        )
+        self.assertFalse(
+            _is_confident_poi_match(
+                "Paavai Engineering College",
+                "Paavai B Ed College",
+                "Namakkal, Tamil Nadu",
+                11.21,
+                78.16,
+            )
+        )
+        self.assertFalse(
+            _is_confident_poi_match(
+                "Federal University of Agriculture",
+                "Federal Ministry of Agriculture & Natural Resources",
+                "Abeokuta, Nigeria",
+                7.15,
+                3.35,
+            )
+        )
+        self.assertFalse(
+            _is_confident_poi_match(
+                "IIT Madras",
+                "Chai Waale Iit Madras",
+                "Chennai, Tamil Nadu",
+                12.9871,
+                80.2359,
+                city_coords=(13.0827, 80.2707),
+            )
+        )
+        self.assertFalse(
+            _is_confident_poi_match(
+                "BHIVE Workspace Whitefield",
+                "Bhive Workspace",
+                "118, 5th Main Road, HSR Layout, Bengaluru",
+                12.9150,
+                77.6322,
+                city_coords=(12.9716, 77.5946),
+            )
+        )
+        # Pure city/state strings skipped from POI search
+        self.assertEqual(_extract_venue_query(venue="Chennai, Tamil Nadu, India", city="Chennai", state="Tamil Nadu", country="India"), "")
+        self.assertEqual(_extract_venue_query(venue="Miami, FL", city="", state="", country="United States"), "")
+        # Country centroids detected properly
+        self.assertTrue(_is_country_level_hit("India", 22.3511, 78.6677))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -18,7 +18,11 @@ function buildPopupHtml(ev, isNearest, isSaved, origin, routeInfo) {
     isNearest && routeInfo && !routeInfo.unavailable
       ? `${formatRoadDistance(routeInfo.distanceKm)} road · ${formatDuration(routeInfo.durationSeconds)}`
       : formatDistance(ev.distance_km, ev.geo_precision);
-  const metaParts = [distText, ev.city || ev.location_display, dateLabel].filter(Boolean);
+  const locPart =
+    ev.venue && ev.venue !== ev.city && ev.geo_precision === "venue"
+      ? ev.venue.slice(0, 42)
+      : ev.city || ev.location_display;
+  const metaParts = [distText, locPart, dateLabel].filter(Boolean);
 
   return `
     <div class="popup-cat">${escapeHtml(CATEGORY_SINGULAR_LABELS[ev.category] || ev.category)}${

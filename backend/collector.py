@@ -689,6 +689,7 @@ def collect_unstop(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                     conn=conn,
                     allow_remote=allow_remote,
                     budget=geocode_budget,
+                    organizer=organizer,
                 )
                 if not city and not venue and prec == "city":
                     prec = "country"
@@ -868,6 +869,14 @@ def collect_devfolio(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                 except (ValueError, TypeError):
                     reg_count = None
 
+                organizer = strip_html(s.get("hosted_by") or "").strip()
+                if not organizer and isinstance(s.get("sponsor_tiers"), list):
+                    for tier in s["sponsor_tiers"]:
+                        sponsors = (tier or {}).get("sponsors") or []
+                        if sponsors and isinstance(sponsors[0], dict) and sponsors[0].get("name"):
+                            organizer = f"Partner: {strip_html(sponsors[0]['name'])}"
+                            break
+
                 lat, lng, prec = (None, None, "online")
                 if mode != "online":
                     lat, lng, prec = resolve_event_coordinates(
@@ -880,16 +889,10 @@ def collect_devfolio(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
                         conn=conn,
                         allow_remote=geocode_budget[0] > 0,
                         budget=geocode_budget,
+                        organizer=organizer,
                     )
 
                 location_display = _safe_location_display(venue, city, state, country, mode)
-                organizer = strip_html(s.get("hosted_by") or "").strip()
-                if not organizer and isinstance(s.get("sponsor_tiers"), list):
-                    for tier in s["sponsor_tiers"]:
-                        sponsors = (tier or {}).get("sponsors") or []
-                        if sponsors and isinstance(sponsors[0], dict) and sponsors[0].get("name"):
-                            organizer = f"Partner: {strip_html(sponsors[0]['name'])}"
-                            break
 
                 cover = s.get("cover_img") or ""
                 if cover and not cover.startswith("http"):
@@ -1060,11 +1063,13 @@ def collect_devpost(conn, geocode_budget: list[int]) -> list[dict[str, Any]]:
             country = ""
             if mode != "online":
                 lat, lng, prec = resolve_event_coordinates(
+                    venue=disp_loc,
                     raw_location=disp_loc,
                     mode=mode,
                     conn=conn,
                     allow_remote=geocode_budget[0] > 0,
                     budget=geocode_budget,
+                    organizer=organizer,
                 )
                 # Extract clean city-like label from displayed location
                 city = disp_loc.split(",")[0].split("-")[0].strip()[:40]
@@ -2266,6 +2271,7 @@ def _collect_bevy_source(
                 conn=conn,
                 allow_remote=geocode_budget[0] > 0,
                 budget=geocode_budget,
+                organizer=org,
             )
 
         location_display = "Online · Global" if mode == "online" else _safe_location_display("", city, "", country, mode)
@@ -2473,15 +2479,17 @@ def run_collection(trigger: str = "manual") -> dict[str, Any]:
         *EXTRA_COLLECTORS,
     ]
 
+    has_tomtom = bool(os.environ.get("TOMTOM_API_KEY", "").strip())
     budget_lock = threading.Lock()
-    geocode_budget = [60]
+    geocode_budget = [350 if has_tomtom else 60]
+    per_worker_cap = 45 if has_tomtom else 6
 
     def _run_one(source_name: str, fn) -> tuple[str, list[dict[str, Any]], int, str | None]:
         st = time.monotonic()
         worker_conn = get_connection()
         # Lightweight per-worker geocode slice bounded by global budget
         with budget_lock:
-            slice_amt = min(6, geocode_budget[0])
+            slice_amt = min(per_worker_cap, geocode_budget[0])
             geocode_budget[0] -= slice_amt
         local_budget = [slice_amt]
         try:

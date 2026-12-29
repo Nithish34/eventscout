@@ -51,11 +51,50 @@ export function isRoutableEvent(ev) {
   );
 }
 
+const INSTITUTION_HINT_RE =
+  /\b(college|university|institute|iit|nit|iiit|bits|vit|srm|dtu|nsut|academy|campus|auditorium|convention|tech park|research park|building|hall|tower|bhive|center|centre)\b/i;
+
+function getBestNamedDestination(ev) {
+  const city = String(ev?.city || "").trim();
+  const state = String(ev?.state || "").trim();
+  const country = String(ev?.country || "").trim();
+  const venue = String(ev?.venue || "").trim();
+  const organizer = String(ev?.organizer || "").trim();
+
+  if (
+    venue &&
+    venue.toLowerCase() !== city.toLowerCase() &&
+    venue.toLowerCase() !== "online" &&
+    venue.toLowerCase() !== "location tba" &&
+    venue.toLowerCase() !== "tba"
+  ) {
+    return [venue, city, state, country]
+      .filter((p, idx, arr) => p && arr.findIndex((x) => x.toLowerCase() === p.toLowerCase()) === idx && (idx === 0 || !venue.toLowerCase().includes(p.toLowerCase())))
+      .join(", ");
+  }
+
+  if (organizer && INSTITUTION_HINT_RE.test(organizer)) {
+    const cleanOrg = organizer.replace(/\([^)]{1,24}\)/g, " ").replace(/\s+/g, " ").trim();
+    return [cleanOrg, city, state, country]
+      .filter((p) => p && (p === cleanOrg || !cleanOrg.toLowerCase().includes(p.toLowerCase())))
+      .join(", ");
+  }
+
+  return "";
+}
+
 export function buildExternalDirectionsUrl(ev, origin = null) {
   if (!ev || ev.latitude == null || ev.longitude == null) return "#";
+  let destination = `${ev.latitude},${ev.longitude}`;
+  // If we only have a city centroid pin, prefer the named venue/college so Google Maps
+  // directs users to the actual campus entrance instead of a random city-center road.
+  if (ev.geo_precision !== "venue") {
+    const named = getBestNamedDestination(ev);
+    if (named) destination = named;
+  }
   const params = new URLSearchParams({
     api: "1",
-    destination: `${ev.latitude},${ev.longitude}`,
+    destination,
   });
   if (origin && origin.lat != null && origin.lng != null) {
     params.set("origin", `${origin.lat},${origin.lng}`);

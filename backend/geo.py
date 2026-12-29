@@ -193,7 +193,22 @@ KNOWN_PLACES: dict[str, tuple[float, float, str]] = {
     "iit bhu": (25.2677, 82.9913, "IIT BHU, Varanasi, India"),
     "iisc": (13.0219, 77.5671, "IISc Bengaluru, India"),
     "vit vellore": (12.9692, 79.1559, "VIT Vellore, India"),
+    "vit chennai": (12.8406, 80.1534, "VIT Chennai, India"),
     "bits pilani": (28.3639, 75.5870, "BITS Pilani, India"),
+    "sri eshwar college of engineering": (10.827833, 77.060981, "Sri Eshwar College of Engineering, Coimbatore, India"),
+    "sece": (10.827833, 77.060981, "Sri Eshwar College of Engineering, Coimbatore, India"),
+    "iit dharwad": (15.4865, 74.9347, "IIT Dharwad, India"),
+    "delhi technological university": (28.7501, 77.1177, "Delhi Technological University, New Delhi, India"),
+    "dtu": (28.7501, 77.1177, "Delhi Technological University, New Delhi, India"),
+    "srm easwari engineering college": (13.0315, 80.1795, "SRM Easwari Engineering College, Chennai, India"),
+    "easwari engineering college": (13.0315, 80.1795, "SRM Easwari Engineering College, Chennai, India"),
+    "kumaraguru college of technology": (11.0778, 76.9897, "Kumaraguru College of Technology, Coimbatore, India"),
+    "kpr institute of engineering and technology": (11.0764, 77.1422, "KPR Institute of Engineering and Technology, Coimbatore, India"),
+    "karpagam college of engineering": (10.8801, 77.0224, "Karpagam College of Engineering, Coimbatore, India"),
+    "panimalar engineering college": (13.0491, 80.0759, "Panimalar Engineering College, Chennai, India"),
+    "sathyabama institute of science and technology": (12.8729, 80.2261, "Sathyabama Institute, Chennai, India"),
+    "psg college of technology": (11.0247, 77.0028, "PSG College of Technology, Coimbatore, India"),
+    "coimbatore institute of technology": (11.0283, 77.0273, "Coimbatore Institute of Technology, Coimbatore, India"),
 
     # Major Global Cities
     "singapore": (1.3521, 103.8198, "Singapore"),
@@ -434,6 +449,444 @@ def lookup_country_centroid(text: str) -> tuple[float, float, str] | None:
     return None
 
 
+_CAMPUS_KEYS = (
+    "iit ", "iisc", "vit ", "bits ", "srm ", "sri eshwar", "sece",
+    "delhi technological university", "dtu", "easwari engineering",
+    "kumaraguru college", "kpr institute", "karpagam college",
+    "panimalar engineering", "sathyabama institute", "psg college",
+    "coimbatore institute of technology",
+)
+
+_INSTITUTION_RE = re.compile(
+    r"\b(college|university|institute|iit|nit|iiit|bits|vit|srm|dtu|nsut|academy|school of|"
+    r"campus|bhive|auditorium|convention|tech park|research park|innovation hub|hospital|"
+    r"stadium|tower|building|hall|plaza|mall|office|headquarters|lab|labs|center|centre)\b",
+    re.IGNORECASE,
+)
+
+_VENUE_STOPWORDS = {
+    "the", "and", "for", "of", "at", "in", "on", "to", "by", "with", "from",
+    "college", "university", "institute", "engineering", "technology", "technical",
+    "science", "sciences", "management", "studies", "research", "education",
+    "school", "department", "dept", "faculty", "centre", "center", "campus",
+    "building", "block", "hall", "auditorium", "room", "floor", "sector", "road",
+    "street", "marg", "nagar", "layout", "phase", "main", "cross", "near", "opp",
+    "india", "usa", "us", "uk", "canada", "singapore", "germany", "france",
+    "tamil", "nadu", "tamilnadu", "karnataka", "maharashtra", "telangana",
+    "andhra", "pradesh", "kerala", "gujarat", "rajasthan", "punjab", "haryana",
+    "uttar", "west", "bengal", "delhi", "new", "goa", "odisha", "bihar", "assam",
+    "bengaluru", "bangalore", "chennai", "coimbatore", "hyderabad", "mumbai",
+    "pune", "kolkata", "noida", "gurugram", "gurgaon", "jaipur", "ahmedabad",
+    "kochi", "madurai", "salem", "vellore", "trichy", "tiruchirappalli",
+    "greater", "navi", "south", "north", "east", "west", "central", "city",
+    "autonomous", "deemed", "private", "public", "national", "international",
+    "sr", "no", "pvt", "ltd", "limited", "group", "club", "chapter", "gdg",
+    "acm", "ieee", "aws", "student", "builder", "builders", "collaboration",
+    "exact", "venue", "tba", "online", "hybrid", "offline", "virtual",
+    "organization", "organisation", "foundation", "trust", "society", "association",
+    "workspace", "hub", "office", "innovation", "tech", "park", "solutions",
+    "global", "summit", "fest", "hackathon", "conference",
+}
+
+_JUNK_POI_WORDS = (
+    "chai ", "tea stall", "cafe ", "coffee", "canteen", "restaurant", "bakery",
+    "fast food", "pizza", "burger", "biryani", "mess ", "dhaba", "bar ", "pub ",
+    "atm", "parking", "bus stop", "bus stand", "metro station", "xerox", "print shop",
+    "pharmacy", "medical store", "grocery", "supermarket", "salon", "spa ",
+    "bank ", " bank", "branch", "ministry", "government", "govt ", "police",
+    "hostel", "pg ", "lodge", "guest house", "electronics", "gate ", "hardware",
+    "motors", "travels", "agency", "clinic", "b ed", "bed college", "dental",
+    "nursing", "ayurved", "homeopath", "post office", "typing", "vidhyalayam",
+    "city office", "med iit", "inter college",
+)
+
+_LOCALITY_TOKENS = (
+    "whitefield", "hsr", "koramangala", "indiranagar", "jayanagar", "marathahalli",
+    "electronic city", "hebbal", "yelahanka", "bellandur", "sarjapur", "mg road",
+    "kondampatty", "kinathukadavu", "pollachi", "saravanampatti", "neelambur",
+    "guindy", "adyar", "t nagar", "velachery", "tambaram", "kattankulathur",
+    "porur", "anna nagar", "omr", "sholinganallur", "powai", "andheri", "bandra",
+    "baner", "hinjewadi", "kothrud", "pimpri", "wakad", "gachibowli", "madhapur",
+    "hitech city", "banjara hills", "jubilee hills", "rohini", "dwarka", "saket",
+)
+
+_EXTRA_REGION_NAMES = {
+    "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il",
+    "in", "ia", "ks", "ky", "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt",
+    "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri",
+    "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "dc", "on",
+    "qc", "bc", "ab", "mb", "sk", "ns", "nb", "ka", "mh", "dl", "up", "wb", "ts",
+    "ap", "kl", "gj", "rj", "hr", "pb", "mp", "cg", "br", "jh", "od", "uk", "hp",
+    "california", "texas", "florida", "new york", "pennsylvania", "ohio", "illinois",
+    "georgia", "north carolina", "michigan", "new jersey", "virginia", "washington",
+    "arizona", "massachusetts", "tennessee", "indiana", "maryland", "missouri",
+    "wisconsin", "colorado", "minnesota", "ontario", "quebec", "british columbia",
+    "alberta", "manitoba", "nova scotia", "england", "scotland", "wales",
+    "bavaria", "berlin", "ile de france", "catalonia", "maharashtra", "karnataka",
+    "tamil nadu", "telangana", "kerala", "gujarat", "rajasthan", "delhi", "ncr",
+}
+
+
+def _is_campus_key(key: str) -> bool:
+    return any(ck in key for ck in _CAMPUS_KEYS)
+
+
+def _clean_institution_name(text: str) -> str:
+    """Extract the clean venue/college name from noisy organizer or address strings."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    # Strip parenthetical acronyms like "(SECE)", "(DTU)", "(Autonomous)"
+    s = re.sub(r"\([^)]{1,32}\)", " ", s)
+    # Strip "the Department of X at <College>" or "GDG on Campus <College>"
+    m_at = re.search(r"\b(?:at|@)\s+([^,;]{4,})$", s, re.IGNORECASE)
+    if m_at and _INSTITUTION_RE.search(m_at.group(1)):
+        s = m_at.group(1)
+    # Strip trailing ", Department of ..." or " - City, Country"
+    s = re.sub(r",?\s*\b(?:department|dept)\s+of\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+[-–—]\s+.*$", "", s)
+    s = re.sub(r"^GDG\s+(?:on\s+Campus|Cloud)?\s*", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"^GLUG\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:Exact\s+Venue\s+TBA|Venue\s+TBA|TBA|To\s+Be\s+Announced)\b", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip(" ,.-;:")
+    return s
+
+
+def _extract_venue_query(
+    venue: str = "",
+    organizer: str = "",
+    city: str = "",
+    state: str = "",
+    country: str = "",
+) -> str:
+    """Return a clean venue/institution name worth POI-geocoding, or '' if city-only."""
+    city_norm = normalize_place(city)
+    state_norm = normalize_place(state)
+    country_norm = normalize_place(country)
+    generic_norms = {
+        city_norm, state_norm, country_norm, "", "online", "virtual", "global",
+        "tba", "india", "usa", "uk", "united states", "united kingdom",
+        "location tba", "canada", "singapore", "germany", "france",
+    }
+
+    def _is_pure_geo(raw_text: str) -> bool:
+        parts = [normalize_place(p) for p in re.split(r"[,;/]", raw_text) if p.strip()]
+        if not parts:
+            return True
+        for p in parts:
+            if not p or p.isdigit() or re.fullmatch(r"\d{5,6}", p):
+                continue
+            if (
+                p in generic_norms
+                or p in COUNTRY_CENTROIDS
+                or p in _INDIAN_STATES
+                or p in _EXTRA_REGION_NAMES
+                or p in KNOWN_PLACES and not _is_campus_key(p)
+            ):
+                continue
+            # Also skip single-word known city tokens at the end
+            return False
+        return True
+
+    # Check venue text first — take clean leading campus/building clause when comma-separated
+    if venue and not _is_pure_geo(venue):
+        lead = re.split(r",", venue)[0].strip()
+        v_clean = _clean_institution_name(lead if len(lead) >= 5 and _INSTITUTION_RE.search(lead) else venue)
+        if v_clean and not _is_pure_geo(v_clean):
+            v_norm = normalize_place(v_clean)
+            if v_norm not in generic_norms and (_INSTITUTION_RE.search(v_clean) or len(v_clean) >= 4):
+                # Avoid querying pure "City, State" when venue has no institution word
+                if not _INSTITUTION_RE.search(v_clean):
+                    if normalize_place(lead) == city_norm or lead.lower() in _EXTRA_REGION_NAMES:
+                        v_clean = ""
+                if v_clean:
+                    return v_clean
+
+    # Fall back to institutional organizer (e.g. Unstop/KnowAFest/GDG on Campus)
+    org_clean = _clean_institution_name(organizer)
+    if org_clean and _INSTITUTION_RE.search(org_clean):
+        org_norm = normalize_place(org_clean)
+        if org_norm not in generic_norms and len(org_clean) >= 5:
+            if re.search(
+                r"\b(college|university|institute|iit|nit|iiit|bits|vit|srm|dtu|nsut|academy|campus)\b",
+                org_clean,
+                re.IGNORECASE,
+            ):
+                return org_clean
+
+    return ""
+
+
+_INSTITUTION_STOPWORDS = {
+    "the", "and", "for", "of", "at", "in", "on", "to", "by", "with", "from",
+    "college", "university", "institute", "engineering", "technology", "technical",
+    "science", "sciences", "management", "studies", "research", "education",
+    "school", "department", "dept", "faculty", "centre", "center", "campus",
+    "building", "block", "hall", "auditorium", "room", "floor", "sector", "road",
+    "street", "marg", "nagar", "layout", "phase", "main", "cross", "near", "opp",
+    "autonomous", "deemed", "private", "public", "national", "international",
+    "sr", "no", "pvt", "ltd", "limited", "group", "club", "chapter", "gdg",
+    "acm", "ieee", "aws", "student", "builder", "builders", "collaboration",
+    "exact", "venue", "tba", "online", "hybrid", "offline", "virtual",
+    "organization", "organisation", "foundation", "trust", "society", "association",
+    "office", "solutions", "global", "summit", "fest", "hackathon", "conference",
+    "india", "usa", "uk", "tamil", "nadu", "karnataka", "maharashtra", "telangana",
+    "andhra", "pradesh", "kerala", "gujarat", "rajasthan", "punjab", "haryana",
+    "uttar", "west", "bengal", "goa", "odisha", "bihar", "assam", "jordan", "nigeria",
+    "tunisia", "taiwan", "korea", "south", "north", "east", "central",
+}
+
+
+def _distinctive_tokens(text: str) -> list[str]:
+    norm = normalize_place(text)
+    toks = [t for t in norm.split() if len(t) >= 2 and not t.isdigit() and t not in _INSTITUTION_STOPWORDS]
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in toks:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def _is_confident_poi_match(
+    venue_query: str,
+    candidate_name: str,
+    candidate_addr: str,
+    cand_lat: float,
+    cand_lng: float,
+    city_coords: tuple[float, float] | None = None,
+    categories: list[str] | None = None,
+) -> bool:
+    """Strictly verify a POI hit's OWN NAME refers to the requested venue/college."""
+    q_low = normalize_place(venue_query)
+    cand_name_low = normalize_place(candidate_name)
+    cand_addr_low = normalize_place(candidate_addr)
+    if not cand_name_low:
+        return False
+
+    # 1. Reject junk sub-POIs (tea stalls, banks, ministries, hostels, B.Ed, electronics, gates)
+    for jw in _JUNK_POI_WORDS:
+        jw_clean = jw.strip()
+        if jw_clean and jw_clean not in q_low:
+            if cand_name_low.startswith(f"{jw_clean} ") or f" {jw_clean} " in f" {cand_name_low} ":
+                return False
+
+    if categories:
+        cat_blob = " ".join(c.lower() for c in categories)
+        bad_cats = (
+            "restaurant", "cafe", "pub", "coffee shop", "fast food", "atm",
+            "parking", "pharmacy", "supermarket", "bank", "government office",
+            "residential", "bus stop", "hotel", "shop", "store",
+        )
+        good_cats = (
+            "college", "university", "school", "education", "convention",
+            "office", "company", "museum", "library", "hospital", "stadium",
+            "theater", "auditorium",
+        )
+        if not any(w in q_low for w in ("hotel", "taj", "marriott", "hyatt", "hilton", "cafe", "coffee", "club")):
+            if any(bc in cat_blob for bc in bad_cats) and not any(gc in cat_blob for gc in good_cats):
+                return False
+
+    # 2. Enforce institution-class consistency when query explicitly names a college/university
+    if "engineering" in q_low and ("b ed" in cand_name_low or "arts" in cand_name_low or "pharmacy" in cand_name_low or "dental" in cand_name_low or "nursing" in cand_name_low or "medical" in cand_name_low):
+        return False
+    if "university" in q_low and ("bank" in cand_name_low or "ministry" in cand_name_low or "hospital" in cand_name_low or "medical sciences" in cand_name_low):
+        return False
+    if "inter college" in q_low or q_low in ("inter", "college", "university", "institute"):
+        return False
+    edu_query = any(w in q_low for w in ("university", "college", "institute", "iit", "nit", "iiit", "school", "academy"))
+    if edu_query:
+        edu_cat = any(gc in " ".join(c.lower() for c in (categories or [])) for gc in ("college", "university", "school", "education"))
+        edu_name = any(w in cand_name_low for w in ("university", "college", "institute", "school", "academy", "vidyapeeth", "vidyalaya", "polytechnic", "campus", "iit", "nit", "iiit", "bits", "vit", "srm", "dtu"))
+        if not (edu_cat or edu_name):
+            return False
+
+    # 3. Check locality constraint against name+addr (e.g. Whitefield must not hit HSR Layout)
+    cand_full = f"{cand_name_low} {cand_addr_low}"
+    for loc in _LOCALITY_TOKENS:
+        if re.search(rf"\b{re.escape(loc)}\b", q_low):
+            if not re.search(rf"\b{re.escape(loc)}\b", cand_full):
+                return False
+
+    # 4. Distance sanity check against known city center (65 km covers suburban campuses)
+    if city_coords is not None:
+        if haversine_km(city_coords[0], city_coords[1], cand_lat, cand_lng) > 65.0:
+            return False
+
+    # 5. Match distinctive tokens strictly against the candidate's OWN NAME (never city address!)
+    q_toks = _distinctive_tokens(venue_query)
+    if not q_toks:
+        return False
+    # If query explicitly says "university"/"college"/"institute", keep city tokens like "chandigarh"
+    # so "Chandigarh University" does NOT match "Panjab University"!
+    cand_name_toks = set(cand_name_low.split())
+
+    def tok_matches(t: str) -> bool:
+        if t in cand_name_toks:
+            return True
+        if len(t) >= 5 and any(ct.startswith(t[:5]) or t.startswith(ct[:5]) for ct in cand_name_toks if len(ct) >= 5):
+            return True
+        return False
+
+    matched = sum(1 for t in q_toks if tok_matches(t))
+    if len(q_toks) <= 2:
+        return matched == len(q_toks)
+    return tok_matches(q_toks[0]) and (matched / len(q_toks)) >= 0.75
+
+
+def lookup_known_campus(*parts: str) -> tuple[float, float, str] | None:
+    """Match only specific college/campus entries in KNOWN_PLACES (never generic city names)."""
+    combined = normalize_place(" ".join(p for p in parts if p))
+    if not combined:
+        return None
+    for key in sorted(KNOWN_PLACES.keys(), key=len, reverse=True):
+        if not _is_campus_key(key):
+            continue
+        if re.search(rf"\b{re.escape(key)}\b", combined):
+            lat, lng, label = KNOWN_PLACES[key]
+            return lat, lng, label
+    return None
+
+
+def _is_country_level_hit(display_name: str, lat: float, lng: float) -> bool:
+    norm = normalize_place(display_name)
+    if norm in COUNTRY_CENTROIDS:
+        return True
+    if abs(lat - 22.3511) < 0.05 and abs(lng - 78.6677) < 0.05:
+        return True
+    if abs(lat - 39.8283) < 0.05 and abs(lng - (-98.5795)) < 0.05:
+        return True
+    return False
+
+
+_tomtom_lock = threading.Lock()
+_last_tomtom_ts = 0.0
+
+
+def _throttle_tomtom() -> None:
+    global _last_tomtom_ts
+    with _tomtom_lock:
+        elapsed = time.monotonic() - _last_tomtom_ts
+        if elapsed < 0.26:
+            time.sleep(0.26 - elapsed)
+        _last_tomtom_ts = time.monotonic()
+
+
+def geocode_tomtom_poi(
+    venue_query: str,
+    city: str = "",
+    state: str = "",
+    country: str = "",
+    city_coords: tuple[float, float] | None = None,
+    conn=None,
+) -> dict[str, Any] | None:
+    """Resolve a specific venue/college POI via TomTom Fuzzy Search with strict validation & caching."""
+    api_key = os.environ.get("TOMTOM_API_KEY", "").strip()
+    vq = (venue_query or "").strip()
+    if len(vq) < 3:
+        return None
+
+    # Keep TomTom query concise: clean institution name + city + country (avoids street noise)
+    full_query = ", ".join(
+        [vq] + [p for p in (city, country) if p and p.lower() not in vq.lower()]
+    )
+    cache_key = f"venue:{normalize_place(full_query or vq)}"
+
+    if conn is not None:
+        cached = get_cached_geocode(conn, cache_key)
+        if cached is not None:
+            if cached["latitude"] is None:
+                return None
+            return cached
+
+    if not api_key:
+        return None
+
+    params: dict[str, str] = {
+        "key": api_key,
+        "limit": "10",
+        "idxSet": "POI,PAD",
+    }
+    if city_coords is not None:
+        params["lat"] = f"{city_coords[0]:.5f}"
+        params["lon"] = f"{city_coords[1]:.5f}"
+        params["radius"] = "65000"
+
+    url = (
+        f"https://api.tomtom.com/search/2/search/{urllib.parse.quote(full_query or vq)}.json?"
+        + urllib.parse.urlencode(params)
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "EventScout/1.0 (autonomous event discovery app)"},
+    )
+    _throttle_tomtom()
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+    results = data.get("results") or []
+    best_hit: dict[str, Any] | None = None
+    best_rank = -1
+    for idx, top in enumerate(results):
+        pos = top.get("position") or {}
+        try:
+            lat = float(pos["lat"])
+            lng = float(pos["lon"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        poi = top.get("poi") or {}
+        addr = top.get("address") or {}
+        poi_name = poi.get("name") or ""
+        freeform = addr.get("freeformAddress") or ""
+        cats = poi.get("categories") or []
+        if not poi_name:
+            continue
+        if _is_confident_poi_match(
+            vq,
+            poi_name,
+            freeform,
+            lat,
+            lng,
+            city_coords=city_coords,
+            categories=cats,
+        ):
+            # Prefer exact education/venue category matches over generic POIs
+            cat_blob = " ".join(c.lower() for c in cats)
+            rank = 10 - idx
+            if any(gc in cat_blob for gc in ("college", "university", "school", "education", "convention", "auditorium")):
+                rank += 20
+            if normalize_place(poi_name) == normalize_place(vq):
+                rank += 15
+            if rank > best_rank:
+                best_rank = rank
+                best_hit = {
+                    "display_name": poi_name,
+                    "latitude": lat,
+                    "longitude": lng,
+                    "precision": "venue",
+                }
+
+    if best_hit is not None:
+        if conn is not None:
+            set_cached_geocode(
+                conn,
+                cache_key,
+                best_hit["display_name"],
+                best_hit["latitude"],
+                best_hit["longitude"],
+                "venue",
+            )
+        return best_hit
+
+    if conn is not None:
+        set_cached_geocode(conn, cache_key, vq, None, None, "none")
+    return None
+
+
 def geocode_tomtom(query: str, conn=None) -> dict[str, Any] | None:
     """Geocode via TomTom Search API when TOMTOM_API_KEY is set, with SQLite caching."""
     api_key = os.environ.get("TOMTOM_API_KEY", "").strip()
@@ -459,6 +912,7 @@ def geocode_tomtom(query: str, conn=None) -> dict[str, Any] | None:
         url,
         headers={"User-Agent": "EventScout/1.0 (autonomous event discovery app)"},
     )
+    _throttle_tomtom()
     try:
         with urllib.request.urlopen(req, timeout=6) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -484,7 +938,12 @@ def geocode_tomtom(query: str, conn=None) -> dict[str, Any] | None:
     region_part = addr.get("countrySubdivision") or addr.get("country")
     parts = [p for p in (primary, city_part or region_part) if p]
     short_display = ", ".join(parts[:2]) if len(parts) >= 2 else (addr.get("freeformAddress") or q)
-    precision = "venue" if top.get("type") in ("Point Address", "POI", "Address Range") else "city"
+    if _is_country_level_hit(short_display, lat, lng):
+        precision = "country"
+    elif top.get("type") in ("Point Address", "POI", "Address Range"):
+        precision = "venue"
+    else:
+        precision = "city"
 
     result = {
         "display_name": short_display,
@@ -545,14 +1004,15 @@ def geocode_nominatim(query: str, conn=None) -> dict[str, Any] | None:
 
     display_parts = [p.strip() for p in (top.get("display_name") or q).split(",")]
     short_display = ", ".join(display_parts[:2]) if len(display_parts) >= 2 else display_parts[0]
+    precision = "country" if _is_country_level_hit(short_display, lat, lng) else "city"
     result = {
         "display_name": short_display,
         "latitude": lat,
         "longitude": lng,
-        "precision": "city",
+        "precision": precision,
     }
     if conn is not None:
-        set_cached_geocode(conn, key, short_display, lat, lng, "city")
+        set_cached_geocode(conn, key, short_display, lat, lng, precision)
     return result
 
 
@@ -566,17 +1026,63 @@ def resolve_event_coordinates(
     conn=None,
     allow_remote: bool = False,
     budget: list[int] | None = None,
+    organizer: str = "",
 ) -> tuple[float | None, float | None, str]:
-    """Resolve an event's geographic coordinates and precision tier."""
+    """Resolve an event's exact venue coordinates when known, else city/country fallback."""
     if mode == "online" and not city and not venue:
         return None, None, "online"
 
-    # 1. Offline-ready dictionary match (fast, exact for known hubs)
-    match = lookup_known_place(venue, city, raw_location, state)
-    if match is not None:
-        return match[0], match[1], match[3]
+    # 1. Exact known campus/college lookup FIRST (never settle for a generic city match yet!)
+    campus = lookup_known_campus(venue, organizer, raw_location)
+    if campus is not None:
+        return campus[0], campus[1], "venue"
 
-    # 2. Check SQLite cache or remote geocoder (TomTom if key set, then Nominatim fallback)
+    # 2. Identify city-level fallback coordinates for distance sanity checking & safe fallback
+    city_fallback = lookup_known_place(city, venue, raw_location, state)
+    city_coords: tuple[float, float] | None = (
+        (city_fallback[0], city_fallback[1])
+        if city_fallback is not None and city_fallback[3] in ("city", "venue")
+        else None
+    )
+
+    # 3. Try exact venue/institution POI geocoding (cache first, then TomTom Fuzzy Search)
+    venue_query = _extract_venue_query(
+        venue=venue,
+        organizer=organizer,
+        city=city,
+        state=state,
+        country=country,
+    )
+    if venue_query:
+        full_vq = ", ".join(
+            [venue_query] + [p for p in (city, country) if p and p.lower() not in venue_query.lower()]
+        )
+        v_cache_key = f"venue:{normalize_place(full_vq or venue_query)}"
+        if conn is not None:
+            v_cached = get_cached_geocode(conn, v_cache_key)
+            if v_cached is not None and v_cached["latitude"] is not None:
+                return v_cached["latitude"], v_cached["longitude"], "venue"
+        if allow_remote and os.environ.get("TOMTOM_API_KEY", "").strip():
+            can_spend = (isinstance(budget, list) and budget[0] > 0) or budget is None
+            if can_spend:
+                if isinstance(budget, list):
+                    budget[0] -= 1
+                poi_hit = geocode_tomtom_poi(
+                    venue_query,
+                    city=city,
+                    state=state,
+                    country=country,
+                    city_coords=city_coords,
+                    conn=conn,
+                )
+                if poi_hit is not None:
+                    return poi_hit["latitude"], poi_hit["longitude"], "venue"
+
+    # 4. City-level match from curated dictionary
+    if city_fallback is not None:
+        return city_fallback[0], city_fallback[1], city_fallback[3]
+
+    # 5. Check SQLite cache or remote geocoder for city (TomTom if key set, then Nominatim fallback)
     query_parts = [p for p in [city, state, country] if p and p.lower() not in ("online", "global", "virtual", "tba")]
     query = ", ".join(query_parts) if query_parts else raw_location
     if query and not any(tok in query.lower() for tok in ("online", "virtual", "worldwide", "anywhere")):
@@ -584,7 +1090,8 @@ def resolve_event_coordinates(
         if conn is not None:
             cached = get_cached_geocode(conn, norm_q)
             if cached is not None and cached["latitude"] is not None:
-                return cached["latitude"], cached["longitude"], cached["precision"]
+                prec = "country" if _is_country_level_hit(cached.get("display_name", ""), cached["latitude"], cached["longitude"]) else cached["precision"]
+                return cached["latitude"], cached["longitude"], prec
         if allow_remote and isinstance(budget, list) and budget[0] > 0:
             budget[0] -= 1
             remote = geocode_tomtom(query, conn=conn) or geocode_nominatim(query, conn=conn)
@@ -595,7 +1102,7 @@ def resolve_event_coordinates(
             if remote is not None:
                 return remote["latitude"], remote["longitude"], remote["precision"]
 
-    # 3. Country-level centroid fallback (clearly tagged)
+    # 6. Country-level centroid fallback (clearly tagged)
     if mode != "online":
         country_match = lookup_country_centroid(" ".join(p for p in [country, raw_location] if p))
         if country_match is not None:
@@ -629,8 +1136,8 @@ def resolve_user_query(query: str, conn=None) -> dict[str, Any] | None:
             "longitude": known[1],
             "precision": known[3],
         }
-    # Fallback to TomTom (if configured) then Nominatim (cached)
-    remote = geocode_tomtom(q, conn=conn) or geocode_nominatim(q, conn=conn)
+    # Fallback to TomTom POI/geocode (if configured) then Nominatim (cached)
+    remote = geocode_tomtom_poi(q, conn=conn) or geocode_tomtom(q, conn=conn) or geocode_nominatim(q, conn=conn)
     if remote is not None:
         return remote
     # Country fallback
